@@ -1,0 +1,37 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+.flaskenv
+*.env
+secrets.*
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+backend/venv/
+backend/.venv/
+.venv/
+venv/
+
+# Frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+
+# Local application data
+*.sqlite
+*.sqlite3
+*.db
+backend/uploads/
+uploads/
+
+# Tooling and logs
+.pytest_cache/
+.coverage
+htmlcov/
+*.log
+.idea/
+.vscode/
+!.vscode/extensions.json

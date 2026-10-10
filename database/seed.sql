@@ -1,0 +1,2 @@
+-- Teacher accounts are created interactively with: python backend/seed.py
+-- No passwords or API credentials are stored in seed files.

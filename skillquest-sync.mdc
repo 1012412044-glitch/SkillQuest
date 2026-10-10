@@ -1,0 +1,50 @@
+---
+description: SkillQuest rules - keep DB, API and UI in sync; limit Gemini usage
+alwaysApply: true
+---
+
+# SkillQuest project rules (always follow)
+
+Read `SKILLQUEST_SPEC.md` before big changes. It is the source of truth.
+
+## 1. DB <-> UI sync (never skip)
+Whenever a UI field, page, option or API response changes, do ALL of this in the SAME task, without being asked:
+1. Update the SQLAlchemy model in `backend/models/`.
+2. Run `flask db migrate -m "<msg>"` and `flask db upgrade`.
+3. Run `python scripts/export_schema.py` to refresh `database/schema.sql`.
+4. Update `database/seed.sql` and `backend/seed.py` so demo data still loads.
+5. Update the API route and serializer.
+6. Update the React page/form/service.
+7. Update `docs/DB_UI_MAP.md` (UI screen -> field -> API -> table.column).
+8. Add a line to `docs/SCHEMA_CHANGELOG.md`.
+Finish by running `python scripts/check_sync.py` and report the result.
+If a column is added, never leave old rows broken: give it a default or a data migration.
+
+## 2. Gemini usage (free tier)
+- Only `backend/services/llm_service.py` may call Gemini.
+- Call Gemini ONLY for (a) a newly uploaded syllabus and (b) a NEW topic bank. Never during gameplay, analytics, hints or alternates.
+- Before generating, always check `topic_banks.topic_key`; if status is `ready`, reuse it with zero calls.
+- Generate in chunks of at most 20 questions, save each chunk immediately, add rate-limit gaps and exponential backoff on 429/5xx, and log every call in `llm_call_log`.
+- Enforce a configurable application-side daily request budget (default 15 attempted Gemini requests per quota day) and request pacing (default at least 6 seconds). Count failed attempts in persistent logs. Gemini API RPD resets at midnight Pacific Time; this application budget is not a live view of total Google project usage.
+- Pause safely at the application budget or provider rate limit and resume the same generation jobs without discarding completed chunks. Log validation failures and duplicate rejections without recording secrets.
+- Never place the real API key in source, frontend code, docs, seed data or Git. Gameplay and hints must not call Gemini.
+
+## 3. Gameplay safety
+- Every quiz question is an MCQ with A-D options, including coding-subject questions. No code editor or separate code-question level is used.
+- Each unit offers Quiz A and Quiz B, 25 questions each. Both are available alternatives; passing either at 70% completes the unit requirement and unlocks the next unit. The 8 Easy / 11 Moderate / 6 Hard mix is a target that adaptive learning may change.
+- Share no-repeat history across both quizzes and retries for each student.
+- Each subtopic bank targets 80 MCQs: 26 Easy, 35 Moderate and 19 Hard. Generate in batches of at most 20 and reuse existing banks.
+- Before saving, detect exact duplicates using normalized question hashes and compare wording locally for near-duplicates. Never make an extra Gemini call solely for duplicate detection. Request replacements only when necessary and within the daily request budget; preserve pacing, usage logging and resumable jobs.
+- Share `user_question_history` across both quizzes and all retries; never serve a question twice to the same student.
+- After a wrong answer, prioritize a different unseen easier MCQ from the same subtopic. A correct easier answer resumes planned selection; another wrong answer continues same-subtopic learning while questions remain.
+- Five wrong answers on distinct questions from a subtopic mark it Needs Revision, but never automatically fail the quiz. Preserve attempt-level subtopic, difficulty, outcome, hint-use, tab-switch and response-time evidence for teacher reporting.
+- Hints come from saved questions. Record hint use, tab switches and response times. Tab switching alone must never fail the quiz.
+- Teacher analytics must be teacher-authorized and derived from real saved student attempts and quiz runs. Group evidence by student, subject, unit and subtopic, include difficulty outcomes and Needs Revision, and label tab-switch counts as observations only.
+- Teacher ML insights may use scikit-learn Logistic Regression and K-Means only on real saved attempt history. Keep prediction features prior-only, evaluate on student-subtopic-held-out data, return explicit insufficient-data states, cache by data fingerprint, and keep ML predictions independent from rule-based Needs Revision. Clusters describe observed patterns, not diagnoses.
+- Before submission, never send the correct option, explanation or private answer data to the frontend.
+
+## 4. Style
+- Simple, commented code the student can explain in a viva.
+- All API responses: `{ success, data, message }`.
+- Never hardcode secrets; use `.env`.
+- After each phase: list files changed, commands to run, and how to test.
