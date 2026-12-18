@@ -25,6 +25,7 @@ class Level(db.Model):
 
     def to_dict(self, progress=None, available_questions=0):
         quiz_label = {1: "Quiz A", 2: "Quiz B"}.get(self.level_no, f"Quiz {self.level_no}")
+        set_label = {1: "Set 1", 2: "Set 2"}.get(self.level_no, f"Set {self.level_no}")
         return {
             "id": self.id,
             "unit_id": self.unit_id,
@@ -32,7 +33,8 @@ class Level(db.Model):
             # Legacy rows can retain `code` in storage; gameplay/API now expose MCQ quizzes.
             "level_type": "mcq",
             "quiz_label": quiz_label,
-            "title": quiz_label,
+            "set_label": set_label,
+            "title": set_label,
             "status": progress.status if progress else "locked",
             "best_score_pct": progress.best_score_pct if progress else 0,
             "available_questions": available_questions,

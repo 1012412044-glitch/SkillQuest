@@ -26,9 +26,9 @@ from sqlalchemy import func
 
 from extensions import db
 from models import Attempt, Level, LevelRun, Question, Syllabus, Unit, User
+from services.revision_service import is_needs_revision
 
 
-NEEDS_REVISION_THRESHOLD = 5
 TARGET_HORIZON_QUESTIONS = 5
 MIN_PREFIX_ATTEMPTS = 3
 MIN_TRAIN_SAMPLES = 50
@@ -56,8 +56,8 @@ FEATURE_NAMES = (
 )
 
 _CACHE_LOCK = RLock()
-_CACHE_FINGERPRINT = None
-_CACHE_RESULT = None
+_CACHE_FINGERPRINT = {}
+_CACHE_RESULT = {}
 
 
 def _value(row, name, default=None):
@@ -145,30 +145,31 @@ def features_from_history(rows):
 def prepare_training_samples(rows):
     """Create past-only feature snapshots and next-five-question targets.
 
-    A positive label means the prior wrong-question count plus distinct wrong
-    questions in the next five served questions reaches the existing threshold.
+    A positive label means combined past and future performance meets the shared
+    minimum-answered and accuracy revision rule.
     A negative label is emitted only when all five future questions are observed,
     avoiding treating incomplete histories as confirmed non-events.
     """
     grouped = _group_attempts(rows)
     features, labels, groups, metadata = [], [], [], []
-    current_features, current_wrong_counts, current_attempt_counts = {}, {}, {}
+    current_features, current_wrong_counts, current_attempt_counts, current_correct_counts = {}, {}, {}, {}
 
     for key, attempts in grouped.items():
         current_wrong = _unique_wrong_count(attempts)
         current_wrong_counts[key] = current_wrong
         current_attempt_counts[key] = len(attempts)
+        current_correct_counts[key] = sum(_value(row, "outcome") == "correct" for row in attempts)
         if len(attempts) >= MIN_PREFIX_ATTEMPTS:
             current_features[key] = features_from_history(attempts)
 
         for cutoff in range(MIN_PREFIX_ATTEMPTS, len(attempts)):
             past = attempts[:cutoff]
             past_wrong = _unique_wrong_count(past)
-            if past_wrong >= NEEDS_REVISION_THRESHOLD:
+            if is_needs_revision(len(past), sum(_value(row, "outcome") == "correct" for row in past)):
                 break
             future = attempts[cutoff:cutoff + TARGET_HORIZON_QUESTIONS]
-            future_wrong = _unique_wrong_count(future)
-            positive = past_wrong + future_wrong >= NEEDS_REVISION_THRESHOLD
+            combined = past + future
+            positive = is_needs_revision(len(combined), sum(_value(row, "outcome") == "correct" for row in combined))
             if len(future) < TARGET_HORIZON_QUESTIONS and not positive:
                 continue
 
@@ -193,6 +194,7 @@ def prepare_training_samples(rows):
         "current_features": current_features,
         "current_wrong_counts": current_wrong_counts,
         "current_attempt_counts": current_attempt_counts,
+        "current_correct_counts": current_correct_counts,
     }
 
 
@@ -249,6 +251,7 @@ def _revision_risk_predictions(dataset):
     current = dataset["current_features"]
     wrong_counts = dataset["current_wrong_counts"]
     attempts_counts = dataset["current_attempt_counts"]
+    correct_counts = dataset["current_correct_counts"]
 
     sample_count = len(labels)
     group_count = len(set(groups))
@@ -288,7 +291,7 @@ def _revision_risk_predictions(dataset):
             "train_groups": len(set(group_values[train_indices])),
             "test_groups": len(set(group_values[test_indices])),
             "split": "GroupShuffleSplit, 75/25 by student-subtopic",
-            "target": "Needs Revision threshold reached within the next five distinct questions",
+            "target": "Needs Revision rule reached within the next five graded responses",
         },
     }
 
@@ -312,7 +315,7 @@ def _revision_risk_predictions(dataset):
     final_model = _new_classifier()
     final_model.fit(x, y)
     for group, vector in current.items():
-        if wrong_counts.get(group, 0) >= NEEDS_REVISION_THRESHOLD:
+        if is_needs_revision(attempts_counts.get(group, 0), correct_counts.get(group, 0)):
             by_group[group] = {
                 "status": "rule_already_needs_revision",
                 "probability": None,
@@ -360,7 +363,7 @@ def _cluster_patterns(dataset):
     group_count = len(eligible)
     unavailable = {
         "status": "insufficient_data",
-        "message": "At least six student-subtopic histories with three attempts each are needed for clustering.",
+        "message": "At least six student histories with three graded attempts each are needed for clustering.",
         "eligible_group_count": group_count,
         "cluster_count": 0,
         "silhouette": None,
@@ -401,14 +404,7 @@ def _cluster_patterns(dataset):
         range(cluster_count),
         key=lambda idx: centers[idx][FEATURE_NAMES.index("overall_accuracy")],
     )
-    rank_labels = {
-        cluster_id: (
-            "Lower observed accuracy pattern" if rank == 0 else
-            "Higher observed accuracy pattern" if rank == cluster_count - 1 else
-            "Mid-range observed accuracy pattern"
-        )
-        for rank, cluster_id in enumerate(ordered)
-    }
+    rank_labels = {cluster_id: f"Group {chr(65 + rank)}" for rank, cluster_id in enumerate(ordered)}
     global_median_time = float(np.median(raw[:, FEATURE_NAMES.index("mean_response_time_sec")]))
     global_median_hints = float(np.median(raw[:, FEATURE_NAMES.index("mean_hints_per_question")]))
     difficulty_names = ("Easy", "Moderate", "Hard")
@@ -422,7 +418,7 @@ def _cluster_patterns(dataset):
                 ("easy_accuracy", "moderate_accuracy", "hard_accuracy")[idx]
             )],
         )
-        explanation = rank_labels[cluster_id]
+        explanation = rank_labels[cluster_id] + " observed pattern"
         accuracy = max(0.0, min(1.0, center[FEATURE_NAMES.index("overall_accuracy")]))
         explanation += f" ({accuracy:.0%} average observed accuracy)"
         difficulty_values = [
@@ -452,8 +448,8 @@ def _cluster_patterns(dataset):
     }, assignment
 
 
-def _load_attempt_rows():
-    return (
+def _load_attempt_rows(subject_id=None):
+    query = (
         db.session.query(
             Attempt.id.label("attempt_id"),
             Attempt.user_id.label("student_id"),
@@ -481,8 +477,10 @@ def _load_attempt_rows():
             Attempt.outcome.in_(("correct", "wrong", "timeout")),
         )
         .order_by(func.coalesce(Attempt.submitted_at, Attempt.started_at), Attempt.id)
-        .all()
     )
+    if subject_id is not None:
+        query = query.filter(Syllabus.subject_id == subject_id)
+    return query.all()
 
 
 def _fingerprint(rows):
@@ -499,14 +497,14 @@ def _fingerprint(rows):
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def teacher_ml_insights():
+def teacher_ml_insights(subject_id=None):
     """Return cached, data-derived risk and cluster insights for teacher analytics."""
-    global _CACHE_FINGERPRINT, _CACHE_RESULT
-    rows = _load_attempt_rows()
+    rows = _load_attempt_rows(subject_id)
     fingerprint = _fingerprint(rows)
+    cache_key = subject_id
     with _CACHE_LOCK:
-        if fingerprint == _CACHE_FINGERPRINT and _CACHE_RESULT is not None:
-            return deepcopy(_CACHE_RESULT)
+        if fingerprint == _CACHE_FINGERPRINT.get(cache_key) and cache_key in _CACHE_RESULT:
+            return deepcopy(_CACHE_RESULT[cache_key])
 
         dataset = prepare_training_samples(rows)
         risk_summary, risk_by_group = _revision_risk_predictions(dataset)
@@ -523,7 +521,10 @@ def teacher_ml_insights():
                         "category": None,
                         "message": risk_summary["message"],
                     }
-                elif dataset["current_wrong_counts"].get((student_id, topic_bank_id), 0) >= NEEDS_REVISION_THRESHOLD:
+                elif is_needs_revision(
+                    dataset["current_attempt_counts"].get((student_id, topic_bank_id), 0),
+                    dataset["current_correct_counts"].get((student_id, topic_bank_id), 0),
+                ):
                     risk = {
                         "status": "rule_already_needs_revision",
                         "probability": None,
@@ -554,14 +555,42 @@ def teacher_ml_insights():
             "performance_clusters": cluster_summary,
             "by_student_topic": by_student_topic,
         }
-        _CACHE_FINGERPRINT = fingerprint
-        _CACHE_RESULT = deepcopy(result)
+        _CACHE_FINGERPRINT[cache_key] = fingerprint
+        _CACHE_RESULT[cache_key] = deepcopy(result)
         return result
+
+
+def teacher_kmeans_insights(subject_id=None):
+    """Return only descriptive, data-derived K-Means groups for teacher analytics."""
+    rows = _load_attempt_rows(subject_id)
+    dataset = prepare_training_samples(rows)
+    by_student = {}
+    grouped_features = {}
+    grouped_counts = {}
+    for (student_id, _topic_id), vector in dataset["current_features"].items():
+        grouped_features.setdefault(student_id, []).append(vector)
+        grouped_counts[student_id] = grouped_counts.get(student_id, 0) + dataset["current_attempt_counts"].get((student_id, _topic_id), 0)
+    student_vectors = {
+        (student_id, 0): {
+            feature: float(np.mean([vector[feature] for vector in vectors]))
+            for feature in FEATURE_NAMES
+        }
+        for student_id, vectors in grouped_features.items()
+    }
+    cluster_dataset = {
+        "current_features": student_vectors,
+        "current_attempt_counts": {(student_id, 0): count for student_id, count in grouped_counts.items()},
+    }
+    cluster_summary, clusters_by_group = _cluster_patterns(cluster_dataset)
+    by_student = {student_id: cluster for (student_id, _), cluster in clusters_by_group.items()}
+    return {
+        "performance_clusters": cluster_summary,
+        "by_student": by_student,
+    }
 
 
 def clear_teacher_ml_cache():
     """Clear the process-local cache; exposed for isolated tests only."""
-    global _CACHE_FINGERPRINT, _CACHE_RESULT
     with _CACHE_LOCK:
-        _CACHE_FINGERPRINT = None
-        _CACHE_RESULT = None
+        _CACHE_FINGERPRINT.clear()
+        _CACHE_RESULT.clear()

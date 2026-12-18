@@ -43,6 +43,7 @@ class UserQuestionHistory(db.Model):
         nullable=False,
         server_default=func.current_timestamp(),
     )
+    answered_at = db.Column(db.DateTime, nullable=True)
 
     user = relationship("User")
     question = relationship("Question")

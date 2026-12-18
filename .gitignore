@@ -34,4 +34,6 @@ htmlcov/
 *.log
 .idea/
 .vscode/
-!.vscode/extensions.json
+!.vscode/extensions.json# Do not upload environment files containing secrets
+.env
+**/.env

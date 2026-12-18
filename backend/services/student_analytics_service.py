@@ -1,8 +1,9 @@
 """Student-facing analytics derived only from the signed-in student's records."""
 from extensions import db
-from models import Attempt, Level, LevelRun, Question, Subject, Syllabus, TopicBank, Unit
+from models import Attempt, Level, LevelRun, Question, Subject, Syllabus, TopicBank, Unit, UnitAssessment
+from services.gameplay_service import assessment_data
 from services.level_service import quiz_label
-from services.revision_service import NEEDS_REVISION_THRESHOLD
+from services.revision_service import answer_counts_by_topic, is_needs_revision
 
 
 DIFFICULTY_NAMES = {1: "easy", 2: "moderate", 3: "hard"}
@@ -26,9 +27,9 @@ def _difficulty_breakdown():
     }
 
 
-def student_analytics_overview(student_id):
-    """Return summary, quiz runs, and subtopic performance for one student."""
-    run_rows = (
+def student_analytics_overview(student_id, subject_id=None):
+    """Return saved quiz and subtopic performance, optionally for one subject."""
+    run_query = (
         db.session.query(
             LevelRun,
             Level.level_no,
@@ -41,11 +42,16 @@ def student_analytics_overview(student_id):
         .join(Level, Level.id == LevelRun.level_id)
         .join(Unit, Unit.id == Level.unit_id)
         .join(Syllabus, Syllabus.id == Unit.syllabus_id)
-        .join(Subject, Subject.id == Unit.subject_id)
-        .filter(LevelRun.user_id == student_id, Syllabus.user_id == student_id)
-        .order_by(LevelRun.started_at.desc(), LevelRun.id.desc())
-        .all()
+        .join(Subject, Subject.id == Syllabus.subject_id)
+        .filter(
+            LevelRun.user_id == student_id,
+            LevelRun.assessment_id.is_(None),
+            Syllabus.user_id == student_id,
+        )
     )
+    if subject_id is not None:
+        run_query = run_query.filter(Syllabus.subject_id == subject_id)
+    run_rows = run_query.order_by(LevelRun.started_at.desc(), LevelRun.id.desc()).all()
 
     quiz_runs = []
     completed_scores = []
@@ -54,7 +60,9 @@ def student_analytics_overview(student_id):
         quiz_runs.append({
             "run_id": run.id,
             "quiz_label": quiz_label(row.level_no),
+            "subject_id": row.subject_id,
             "subject": row.subject,
+            "unit_id": row.unit_id,
             "unit_no": row.unit_no,
             "unit": row.unit,
             "status": run.status,
@@ -68,7 +76,47 @@ def student_analytics_overview(student_id):
         if run.status in {"passed", "failed"}:
             completed_scores.append(run.score_pct or 0)
 
-    attempt_rows = (
+    assessment_query = (
+        db.session.query(UnitAssessment, Subject.id.label("subject_id"), Subject.name.label("subject"), Unit.unit_no, Unit.title.label("unit"))
+        .join(Unit, Unit.id == UnitAssessment.unit_id)
+        .join(Syllabus, Syllabus.id == Unit.syllabus_id)
+        .join(Subject, Subject.id == Syllabus.subject_id)
+        .filter(
+            UnitAssessment.user_id == student_id,
+            Syllabus.user_id == student_id,
+        )
+    )
+    if subject_id is not None:
+        assessment_query = assessment_query.filter(Syllabus.subject_id == subject_id)
+    assessment_rows = assessment_query.order_by(UnitAssessment.started_at.desc(), UnitAssessment.id.desc()).all()
+    for row in assessment_rows:
+        assessment = row[0]
+        details = assessment_data(assessment)
+        set_runs = [item for item in assessment.runs if item.set_number in (1, 2)]
+        quiz_runs.append({
+            "run_id": None,
+            "assessment_id": assessment.id,
+            "quiz_label": "Combined unit assessment",
+            "subject_id": row.subject_id,
+            "subject": row.subject,
+            "unit_id": assessment.unit_id,
+            "unit_no": row.unit_no,
+            "unit": row.unit,
+            "status": assessment.status,
+            "score_pct": round(assessment.score_pct or 0, 1),
+            "correct_count": assessment.correct_count,
+            "answered_count": sum(item.answered_count for item in set_runs),
+            "question_count": assessment.question_count,
+            "sets": details["sets"],
+            "hint_xp_spent": assessment.hint_xp_spent,
+            "xp_earned": assessment.xp_earned,
+            "started_at": assessment.started_at.isoformat() if assessment.started_at else None,
+            "finished_at": assessment.finished_at.isoformat() if assessment.finished_at else None,
+        })
+        if assessment.status in {"passed", "failed"}:
+            completed_scores.append(assessment.score_pct or 0)
+
+    attempt_query = (
         db.session.query(
             Attempt.outcome,
             Attempt.time_taken_sec,
@@ -88,7 +136,7 @@ def student_analytics_overview(student_id):
         .join(Level, Level.id == LevelRun.level_id)
         .join(Unit, Unit.id == Level.unit_id)
         .join(Syllabus, Syllabus.id == Unit.syllabus_id)
-        .join(Subject, Subject.id == Unit.subject_id)
+        .join(Subject, Subject.id == Syllabus.subject_id)
         .join(Question, Question.id == Attempt.question_id)
         .join(TopicBank, TopicBank.id == Question.topic_bank_id)
         .filter(
@@ -99,9 +147,12 @@ def student_analytics_overview(student_id):
             Question.difficulty.in_(DIFFICULTY_NAMES),
             Attempt.outcome.in_(GRADED_OUTCOMES),
         )
-        .order_by(Attempt.started_at, Attempt.id)
-        .all()
     )
+    if subject_id is not None:
+        attempt_query = attempt_query.filter(Syllabus.subject_id == subject_id)
+    attempt_rows = attempt_query.order_by(Attempt.started_at, Attempt.id).all()
+    bank_ids = {row.topic_bank_id for row in attempt_rows}
+    revision_counts = answer_counts_by_topic(student_id, bank_ids, subject_id=subject_id)
 
     subtopics = {}
     correct_total = 0
@@ -142,6 +193,7 @@ def student_analytics_overview(student_id):
         else:
             item["timeouts"] += 1
             bucket["timeouts"] += 1
+            wrong_question_ids_by_bank.setdefault(row.topic_bank_id, set()).add(row.question_id)
 
         item["hint_usage_count"] += row.hints_viewed or 0
         item["tab_switch_count"] += row.tab_switch_count or 0
@@ -159,7 +211,8 @@ def student_analytics_overview(student_id):
         item["incorrect_distinct_questions"] = len(
             wrong_question_ids_by_bank.get(item["topic_bank_id"], set())
         )
-        item["needs_revision"] = item["incorrect_distinct_questions"] >= NEEDS_REVISION_THRESHOLD
+        evidence = revision_counts.get(item["topic_bank_id"], {})
+        item["needs_revision"] = is_needs_revision(evidence.get("answered", 0), evidence.get("correct", 0))
         item["average_response_time_sec"] = (
             round(sum(item["response_time_seconds"]) / len(item["response_time_seconds"]), 1)
             if item["response_time_seconds"] else None
@@ -178,10 +231,11 @@ def student_analytics_overview(student_id):
     ))
     question_attempts = len(attempt_rows)
     summary = {
-        "quiz_attempts": len(run_rows),
-        "passed_quiz_attempts": sum(row[0].status == "passed" for row in run_rows),
-        "failed_quiz_attempts": sum(row[0].status == "failed" for row in run_rows),
-        "in_progress_quiz_attempts": sum(row[0].status == "in_progress" for row in run_rows),
+        "quiz_attempts": len(quiz_runs),
+        "passed_quiz_attempts": sum(item["status"] == "passed" for item in quiz_runs),
+        "failed_quiz_attempts": sum(item["status"] == "failed" for item in quiz_runs),
+        "in_progress_quiz_attempts": sum(item["status"] == "in_progress" for item in quiz_runs),
+        "xp_earned": sum(item.get("xp_earned", 0) or 0 for item in quiz_runs),
         "average_quiz_score_pct": round(sum(completed_scores) / len(completed_scores), 1) if completed_scores else None,
         "question_attempts": question_attempts,
         "correct_answers": correct_total,
@@ -194,10 +248,10 @@ def student_analytics_overview(student_id):
         "average_response_time_sec": round(sum(response_seconds) / len(response_seconds), 1) if response_seconds else None,
     }
     return {
-        "status": "ready" if question_attempts or run_rows else "empty",
+        "status": "ready" if question_attempts or quiz_runs else "empty",
         "message": (
             "Your saved quiz and question activity is shown below."
-            if question_attempts or run_rows
+            if question_attempts or quiz_runs
             else "Analytics will appear after you complete questions in a quiz."
         ),
         "summary": summary,

@@ -4,7 +4,9 @@ SkillQuest is a syllabus-based, gamified platform for technical interview prepar
 
 ## Current Phase
 
-The application includes syllabus storage and analysis, topic-bank generation, level setup, MCQ gameplay, student analytics, and teacher analytics. Gameplay uses only MCQs already saved in a topic bank. Each unit offers Quiz A and Quiz B as alternative 25-question runs with shared no-repeat history; either quiz passing at 70% completes the unit. The MySQL database contains four canonical catalog rows and schema only; it has no users, syllabi, units, topics, banks, questions, or runs by default.
+The application includes syllabus storage and analysis, topic-bank generation, level setup, MCQ gameplay, student analytics, and teacher analytics. Gameplay uses only MCQs already saved in a topic bank. Each unit requires Set 1 (Quiz A) and Set 2 (Quiz B), each a 25-question run with shared no-repeat history. Set 2 opens after Set 1 is completed; only a combined score of at least 36/50 passes the unit and unlocks the next one. Prior passed progress is grandfathered. Migration `b71a7e90d2c4` stores combined assessments and links each set run. A fresh migrated database starts with the canonical subject catalog and no user learning data; this baseline does not describe an existing MySQL database, whose accounts and records must be preserved.
+
+Students can open **Learning quests** to view subjects with an analyzed syllabus, then open a unit from its syllabus overview. Opening a unit prepares only its incomplete topic banks, using the existing quota-protected, resumable worker. Ready banks are reused. Starting a new assessment requires 50 eligible unseen saved MCQs; Set 2 requires 25 unseen questions and a completed Set 1. Gemini syllabus analysis still starts only when the student explicitly selects **Analyze with Gemini**.
 
 ## Requirements
 
@@ -42,14 +44,16 @@ flask --app app db upgrade
 python app.py
 ```
 
-The health endpoint is `http://127.0.0.1:5000/api/health`. Student accounts can register through the UI. Public registration cannot create teacher accounts. To create a local demonstration teacher, open PowerShell and run:
+The health endpoint is `http://127.0.0.1:5000/api/health`. Students and teachers can create accounts through **Create an account**. Select the account type, enter the same password twice, then sign in using the matching option on the login page. Registration uses the shared `users` table and stores a bcrypt password hash. The optional `backend/seed.py` command remains available for an administrator who prefers local, interactive teacher provisioning; it is not required for normal registration.
 
 ```powershell
 cd E:\Final_year_project\backend
-.\venv\Scripts\python.exe seed.py --email ankita@your-domain.example
+.\venv\Scripts\python.exe seed.py --email teacher@your-domain.example
 ```
 
-Replace the example with Ankita's actual email. The command checks that address first: an existing teacher is left unchanged and reported without prompting; an address already assigned to a student is refused. If no account exists, the script prompts for the teacher name and asks for the password twice through hidden prompts. It stores only a bcrypt hash and never prints the password. You can omit `--email` to enter the email at a prompt; it is checked before the script asks for a name or password. Run the command against the locally configured database from `backend/.env`; never pass a password as a command argument or put it in source code or the frontend. Sign in through **Teacher Login** on the website. Public registration remains student-only.
+The command checks the address before prompting, refuses to take over a student account, and stores only a bcrypt hash. Never pass a password as a command argument or put it in source code or the frontend.
+
+Password recovery is available automatically while the API runs in Flask debug mode (`FLASK_DEBUG=true`) and accepts requests from this computer only. It asks for the registered email and matching new passwords, then stores a bcrypt hash. A deployed application needs verified, expiring email reset links; email delivery is not configured in this project.
 
 ## Clean database behavior
 
@@ -73,8 +77,8 @@ npm run build
 The SQLAlchemy model is the source of truth. When database-backed UI/API fields change, update the migration, `database/schema.sql`, seed support, API/UI mapping, and `docs/SCHEMA_CHANGELOG.md` together. Regenerate the schema with `python scripts/export_schema.py` from `backend/`.
 ## MCQ gameplay and teacher analytics
 
-Gameplay serves saved MCQs only. Quiz A and Quiz B each target 25 questions and share the student's no-repeat history; passing either at 70% completes the unit. The baseline difficulty plan is 8 Easy, 11 Moderate and 6 Hard, with adaptive selection allowed to adjust it. Each subtopic question bank targets 80 saved MCQs with a 26/35/19 difficulty mix and uses local exact and near-duplicate checks during generation.
+Gameplay serves saved MCQs only. Set 1 and Set 2 each contain 25 questions and share the student's no-repeat history; both must finish and reach a combined score of 36/50 to pass. Exactly 35/50 fails. The baseline difficulty plan per set is 8 Easy, 11 Moderate and 6 Hard, with adaptive selection allowed to adjust it. Easy, Moderate and Hard questions have 120, 180 and 300 second server-checked timers that resume after refresh. Stored hints cost 10 XP, are charged once per question and are limited to five per set. Each subtopic question bank targets 80 saved MCQs with a 26/35/19 difficulty mix and uses local exact and near-duplicate checks during generation.
 
-The teacher dashboard uses the teacher-only `/api/analytics/teacher/overview` endpoint to summarize saved student attempts and quiz runs by student, subject, unit and subtopic. It includes difficulty outcomes, Needs Revision flags, quiz scores/statuses, hint usage and tab-switch counts. Tab switches are observations only. Where historical data supports evaluation, the overview also shows Logistic Regression revision-risk estimates and descriptive K-Means performance patterns. Insufficient data is shown explicitly; ML never replaces the five-distinct-wrong-question Needs Revision rule. These insights use existing tables and do not require a migration.
+The teacher dashboard uses the teacher-only `/api/analytics/teacher/overview` endpoint to summarize saved student attempts and quiz runs by student, subject, unit and subtopic. It includes difficulty outcomes, Needs Revision flags, quiz scores/statuses, hint usage and tab-switch counts. Tab switches are observations only. Where historical data supports evaluation, the overview also shows Logistic Regression revision-risk estimates and descriptive K-Means performance patterns. Needs Revision requires at least five graded answers and accuracy below 60%; timeouts count as incorrect. Insufficient ML data is shown explicitly and predictions do not replace this rule.
 
 Students can view their own saved attempt and quiz summaries at `/student/analytics`; the backend scopes this endpoint to the authenticated account. Teacher dashboards currently summarize all registered students because teacher-to-class assignments are not stored.

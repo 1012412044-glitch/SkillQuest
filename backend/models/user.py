@@ -16,7 +16,7 @@ class User(db.Model):
         nullable=False,
         default="student",
     )
-    total_xp = db.Column(db.Integer, nullable=False, default=0)
+    total_xp = db.Column(db.Integer, nullable=False, default=20)
     current_streak = db.Column(db.Integer, nullable=False, default=0)
     last_active_date = db.Column(db.Date, nullable=True)
     created_at = db.Column(
@@ -31,6 +31,7 @@ class User(db.Model):
     )
     level_progress = relationship("LevelProgress", back_populates="user", cascade="all, delete-orphan")
     level_runs = relationship("LevelRun", back_populates="user", cascade="all, delete-orphan")
+    unit_assessments = relationship("UnitAssessment", back_populates="user", cascade="all, delete-orphan")
 
     def to_public_dict(self):
         """Return safe account fields without the password hash."""

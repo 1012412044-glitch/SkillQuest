@@ -33,7 +33,9 @@ def export_schema():
 
         schema_path = PROJECT_DIR / "database" / "schema.sql"
         schema_path.parent.mkdir(parents=True, exist_ok=True)
-        schema_path.write_text("\n\n".join(statements) + "\n", encoding="utf-8")
+        schema_text = "\n\n".join(statements)
+        schema_text = "\n".join(line.rstrip() for line in schema_text.splitlines()) + "\n"
+        schema_path.write_text(schema_text, encoding="utf-8")
         print(f"Exported schema for {len(db.metadata.tables)} model table(s).")
 
 

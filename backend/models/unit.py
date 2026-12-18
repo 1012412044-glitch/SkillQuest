@@ -33,3 +33,4 @@ class Unit(db.Model):
     subject = relationship("Subject", back_populates="units")
     topics = relationship("Topic", back_populates="unit", cascade="all, delete-orphan")
     levels = relationship("Level", back_populates="unit", cascade="all, delete-orphan")
+    assessments = relationship("UnitAssessment", back_populates="unit", cascade="all, delete-orphan")

@@ -3,11 +3,23 @@ import uuid
 
 from flask import Blueprint, current_app, request
 from flask_jwt_extended import jwt_required
+from sqlalchemy import delete, inspect, select
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.utils import secure_filename
 
 from extensions import db
-from models import Subject, Syllabus
+from models import (
+    Attempt,
+    Level,
+    LevelProgress,
+    LevelRun,
+    Subject,
+    Syllabus,
+    Topic,
+    Unit,
+    UnitAssessment,
+    UserQuestionHistory,
+)
 from routes.common import current_student, response
 from services.file_parser import (
     ExtractionError,
@@ -16,6 +28,7 @@ from services.file_parser import (
     extract_text,
     validate_upload,
 )
+from services.analysis_status import recover_stale_analysis
 
 
 syllabi_bp = Blueprint("syllabi", __name__)
@@ -46,6 +59,11 @@ def list_syllabi():
         query = query.filter_by(subject_id=subject_id)
 
     syllabi = query.order_by(Syllabus.uploaded_at.desc(), Syllabus.id.desc()).all()
+    stale_changed = False
+    for item in syllabi:
+        stale_changed = recover_stale_analysis(item) or stale_changed
+    if stale_changed:
+        syllabi = query.order_by(Syllabus.uploaded_at.desc(), Syllabus.id.desc()).all()
     return response([item.to_dict() for item in syllabi], "Syllabi loaded successfully.")
 
 
@@ -59,6 +77,7 @@ def get_syllabus(syllabus_id):
     syllabus = Syllabus.query.filter_by(id=syllabus_id, user_id=student.id).first()
     if syllabus is None:
         return response(None, "Syllabus not found.", 404, False)
+    recover_stale_analysis(syllabus)
     return response(syllabus.to_dict(include_text=True), "Syllabus loaded successfully.")
 
 
@@ -165,17 +184,152 @@ def delete_syllabus(syllabus_id):
         return response(None, "Syllabus not found.", 404, False)
 
     storage_name = syllabus.storage_name
+    owner_id = syllabus.user_id
     upload_dir = Path(current_app.config["UPLOAD_FOLDER"]).resolve()
     file_path = (upload_dir / storage_name).resolve()
-    db.session.delete(syllabus)
-    db.session.commit()
 
+    try:
+        # Use explicit SQL deletes instead of ORM relationship cascades. Older
+        # local databases may not yet have the optional assessment migration,
+        # and ORM cascades would query its missing table/columns while loading
+        # child relationships. Keep this entire database cleanup transactional.
+        unit_ids = db.session.execute(
+            select(Unit.id).where(Unit.syllabus_id == syllabus.id)
+        ).scalars().all()
+        level_ids = (
+            db.session.execute(
+                select(Level.id).where(Level.unit_id.in_(unit_ids))
+            ).scalars().all()
+            if unit_ids
+            else []
+        )
+        run_rows = (
+            db.session.execute(
+                select(LevelRun.id, LevelRun.user_id).where(LevelRun.level_id.in_(level_ids))
+            ).all()
+            if level_ids
+            else []
+        )
+        run_ids = [row.id for row in run_rows]
+
+        # Units belong to one student's syllabus. Refuse to erase another
+        # student's records if legacy or manually edited data crossed owners.
+        progress_rows = (
+            db.session.execute(
+                select(LevelProgress.user_id).where(LevelProgress.level_id.in_(level_ids))
+            ).scalars().all()
+            if level_ids
+            else []
+        )
+        foreign_attempt_count = (
+            db.session.execute(
+                select(Attempt.id)
+                .where(Attempt.run_id.in_(run_ids), Attempt.user_id != owner_id)
+                .limit(1)
+            ).first()
+            if run_ids
+            else None
+        )
+        foreign_history_count = (
+            db.session.execute(
+                select(UserQuestionHistory.id)
+                .where(
+                    UserQuestionHistory.run_id.in_(run_ids),
+                    UserQuestionHistory.user_id != owner_id,
+                )
+                .limit(1)
+            ).first()
+            if run_ids
+            else None
+        )
+        assessment_table_exists = inspect(db.engine).has_table(
+            UnitAssessment.__tablename__
+        )
+        assessment_rows = []
+        if assessment_table_exists and unit_ids:
+            assessment_rows = db.session.execute(
+                select(UnitAssessment.user_id).where(
+                    UnitAssessment.unit_id.in_(unit_ids)
+                )
+            ).scalars().all()
+
+        if (
+            any(row.user_id != owner_id for row in run_rows)
+            or any(user_id != owner_id for user_id in progress_rows)
+            or any(user_id != owner_id for user_id in assessment_rows)
+            or foreign_attempt_count
+            or foreign_history_count
+        ):
+            db.session.rollback()
+            return response(
+                None,
+                "This syllabus is linked to learning records owned by another student and cannot be deleted here.",
+                409,
+                False,
+            )
+
+        if run_ids:
+            db.session.execute(
+                delete(UserQuestionHistory).where(UserQuestionHistory.run_id.in_(run_ids))
+            )
+            db.session.execute(delete(Attempt).where(Attempt.run_id.in_(run_ids)))
+            db.session.execute(delete(LevelRun).where(LevelRun.id.in_(run_ids)))
+        if level_ids:
+            db.session.execute(
+                delete(LevelProgress).where(LevelProgress.level_id.in_(level_ids))
+            )
+        if assessment_table_exists and unit_ids:
+            assessment = UnitAssessment.__table__
+            db.session.execute(
+                delete(assessment).where(assessment.c.unit_id.in_(unit_ids))
+            )
+        if level_ids:
+            db.session.execute(delete(Level).where(Level.id.in_(level_ids)))
+        if unit_ids:
+            db.session.execute(delete(Topic).where(Topic.unit_id.in_(unit_ids)))
+            db.session.execute(delete(Unit).where(Unit.id.in_(unit_ids)))
+
+        # Topic banks, questions and generation jobs are global reusable assets.
+        # Deleting one student's syllabus removes only that student's tree/history.
+        db.session.execute(
+            delete(Syllabus).where(
+                Syllabus.id == syllabus.id,
+                Syllabus.user_id == owner_id,
+            )
+        )
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception("Unable to delete a syllabus and its owned learning history.")
+        return response(
+            None,
+            "The syllabus and its learning records could not be deleted. No database changes were committed.",
+            500,
+            False,
+        )
+
+    file_deleted = False
     if file_path.parent == upload_dir and file_path.is_file():
         try:
             file_path.unlink()
+            file_deleted = not file_path.exists()
         except OSError:
             current_app.logger.warning("Unable to remove a deleted syllabus file.")
-    return response({"id": syllabus_id}, "Syllabus deleted successfully.")
+    if file_deleted or not file_path.exists():
+        return response(
+            {
+                "id": syllabus_id,
+                "file_deleted": True,
+            },
+            "Syllabus and its learning records deleted successfully. Shared question banks were preserved.",
+        )
+    return response(
+        {
+            "id": syllabus_id,
+            "file_deleted": False,
+        },
+        "Syllabus and its learning records were deleted, but the stored file could not be removed. Shared question banks were preserved.",
+    )
 
 
 @syllabus_upload_bp.post("/<int:subject_id>/syllabus")

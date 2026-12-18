@@ -4,18 +4,18 @@ import Topbar from "../components/Topbar";
 
 function StudentLayout() {
   return (
-    <div className="app-shell">
+    <div className="student-workspace">
       <Sidebar />
-
-      <div className="main-area">
-        <Topbar />
-
-        <main className="page-container">
+      <div className="sq-student-content">
+        <header className="sq-topbar">
+          <Topbar />
+        </header>
+        <main className="sq-student-main">
           <Outlet />
         </main>
-
-        <footer className="footer">
-          SkillQuest · Placement preparation with purpose.
+        <footer className="sq-student-footer">
+          <span>SKILLQUEST</span>
+          <span>Learn with intention. Improve with practice.</span>
         </footer>
       </div>
     </div>

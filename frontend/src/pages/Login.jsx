@@ -35,7 +35,7 @@ function Login() {
     <div className="auth-page">
       <div className="auth-brand-panel">
         <div className="sidebar-logo">
-          <div className="logo-box">F</div>
+          <div className="logo-box">S</div>
           <span>SkillQuest</span>
         </div>
 
@@ -75,7 +75,7 @@ function Login() {
             type="button"
             onClick={() => navigate("/login")}
           >
-            ← Back to site
+            Back to sign in
           </button>
 
           <h2>Welcome back.</h2>
@@ -85,35 +85,35 @@ function Login() {
           </p>
 
           <div className="role-tabs">
-            <button type="button" className={role === "student" ? "selected" : ""} onClick={() => setRole("student")}>🎓 Student</button>
-            <button type="button" className={role === "teacher" ? "selected" : ""} onClick={() => setRole("teacher")}>▱ Teacher</button>
+            <button type="button" className={role === "student" ? "selected" : ""} onClick={() => setRole("student")}>Student</button>
+            <button type="button" className={role === "teacher" ? "selected" : ""} onClick={() => setRole("teacher")}>Teacher</button>
           </div>
 
           <label>College email</label>
           <input type="email" autoComplete="email" required placeholder="your.email@college.edu" value={email} onChange={(event) => setEmail(event.target.value)} />
 
           <label>Password</label>
-          <input type="password" autoComplete="current-password" required placeholder="••••••••••" value={password} onChange={(event) => setPassword(event.target.value)} />
+          <input type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} />
 
           <div className="remember">
-            <span>☑ Remember me</span>
-            <a href="/">Forgot password?</a>
+            <span>Remember me</span>
+            <button type="button" onClick={() => navigate("/account-recovery")}>Forgot password?</button>
           </div>
 
           {error && <p className="auth-error" role="alert">{error}</p>}
 
           <button className="primary-button" type="submit" disabled={loading}>
-            {loading ? "Signing in..." : "Sign in →"}
+            {loading ? "Signing in..." : "Sign in"}
           </button>
 
           <div className="or-divider">or</div>
 
-          <button className="google-button">G Continue with Google</button>
+          <button className="google-button" type="button">G Continue with Google</button>
 
           <p className="create-account">
             New to SkillQuest?{" "}
-            <button onClick={() => navigate("/register")}>
-              Create an account →
+            <button type="button" onClick={() => navigate("/register")}>
+              Create an account
             </button>
           </p>
         </form>

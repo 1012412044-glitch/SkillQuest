@@ -1,38 +1,17 @@
 import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import EmptyState from "../components/EmptyState";
-import { subjectsAPI, syllabusAPI, topicBanksAPI } from "../services/api";
-
-function syllabusStatusMessage(syllabus) {
-  if (!syllabus.text_available) {
-    const errorMessage = syllabus.error_message || "";
-    if (/tesseract/i.test(errorMessage)) {
-      return "Image text extraction is waiting for Tesseract OCR. Install Tesseract on the computer running Flask, add the folder containing tesseract.exe to PATH, restart Flask, then choose Retry text extraction.";
-    }
-    if (syllabus.status === "processing") {
-      return "Text extraction did not finish. You can retry local extraction.";
-    }
-    if (syllabus.status === "failed") {
-      return `Text extraction failed: ${errorMessage || "Check the file and try extracting again."}`;
-    }
-    return errorMessage
-      ? `Text extraction is pending: ${errorMessage}`
-      : "Text extraction is pending. Retry local extraction when the required parser is available.";
-  }
-
-  if (syllabus.analysis_status === "running") {
-    return "Syllabus analysis is in progress.";
-  }
-  if (syllabus.analysis_status === "failed") {
-    return `Analysis failed: ${syllabus.analysis_error || "The syllabus could not be analyzed."} You can retry analysis.`;
-  }
-  if (syllabus.analysis_status === "completed") {
-    return "Analysis is complete. View the saved units and topics.";
-  }
-  return "Text is ready. Gemini analysis will start only when you click Analyze with Gemini.";
-}
+import { subjectsAPI, syllabusAPI } from "../services/api";
+import {
+  analyzeButtonLabel,
+  canAnalyzeSyllabus,
+  requestMessage,
+  runningSyllabusKey as getRunningSyllabusKey,
+  syllabusStatusMessage,
+} from "./syllabusAnalysisState";
 
 function MySyllabus() {
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [subjects, setSubjects] = useState([]);
   const [syllabi, setSyllabi] = useState([]);
@@ -47,11 +26,12 @@ function MySyllabus() {
   const [uploadProgress, setUploadProgress] = useState(0);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [extractedText, setExtractedText] = useState("");
+  const [noticeTone, setNoticeTone] = useState("success");
   const [analysisResult, setAnalysisResult] = useState(null);
   const [analyzingId, setAnalyzingId] = useState(null);
-  const [extractingId, setExtractingId] = useState(null);
-  const [generatingBankId, setGeneratingBankId] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
+  const [viewingId, setViewingId] = useState(null);
+  const runningSyllabusKey = getRunningSyllabusKey(syllabi);
 
   useEffect(() => {
     let active = true;
@@ -64,8 +44,6 @@ function MySyllabus() {
         const requestedSubjectId = searchParams.get("subjectId");
         if (requestedSubjectId && subjectRows.some((item) => String(item.id) === requestedSubjectId)) {
           setSelectedSubjectId(requestedSubjectId);
-        } else if (subjectRows.length && !selectedSubjectId) {
-          setSelectedSubjectId(String(subjectRows[0].id));
         }
       })
       .catch((requestError) => {
@@ -85,6 +63,16 @@ function MySyllabus() {
     };
   }, [searchParams, selectedSubjectId]);
 
+  useEffect(() => {
+    if (!runningSyllabusKey) return undefined;
+    const timer = window.setInterval(() => {
+      syllabusAPI.list()
+        .then((response) => setSyllabi(response.data.data))
+        .catch(() => {});
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [runningSyllabusKey]);
+
   async function refreshSyllabi() {
     const response = await syllabusAPI.list();
     setSyllabi(response.data.data);
@@ -96,7 +84,7 @@ function MySyllabus() {
     event.preventDefault();
     setError("");
     setNotice("");
-    setExtractedText("");
+    setNoticeTone("success");
 
     if (!selectedSubjectId) {
       setError("Choose a subject before uploading.");
@@ -132,16 +120,32 @@ function MySyllabus() {
           }
         }
       );
-      setNotice(response.data.message);
-      setExtractedText(response.data.data.extracted_text || "");
+      const uploaded = response.data.data;
+      const subjectName = subjects.find((subject) => String(subject.id) === String(selectedSubjectId))?.name || "your subject";
+      const statusMessage = uploaded.status === "processed"
+        ? "Ready for analysis."
+        : uploaded.status === "failed"
+          ? "We couldn't read this file. Try a text-based PDF, DOCX, or TXT file."
+          : "Syllabus received and waiting to be read.";
+      setNotice(`${uploaded.file_name} uploaded for ${subjectName}. ${statusMessage}`);
+      setNoticeTone(uploaded.status === "processed" ? "success" : "pending");
       setFile(null);
       setPlainText("");
-      await refreshSyllabi();
+      setSyllabi((current) => [uploaded, ...current.filter((item) => item.id !== uploaded.id)]);
+      try {
+        await refreshSyllabi();
+      } catch {
+        // The server confirmed the upload; keep its returned record visible if refresh is unavailable.
+      }
     } catch (requestError) {
-      setError(
-        requestError.response?.data?.message ||
-          "The syllabus could not be uploaded. Check your connection and try again."
-      );
+      if (!requestError.response) {
+        try {
+          await refreshSyllabi();
+        } catch {
+          // The request result remains unknown; show guidance to check the saved list before retrying.
+        }
+      }
+      setError(requestMessage(requestError, "upload the syllabus"));
     } finally {
       setUploading(false);
     }
@@ -150,85 +154,81 @@ function MySyllabus() {
   async function handleDelete(syllabusId) {
     setError("");
     setNotice("");
+    setNoticeTone("success");
+    setDeletingId(syllabusId);
     try {
       const response = await syllabusAPI.delete(syllabusId);
       setNotice(response.data.message);
+      if (analysisResult?.syllabusId === syllabusId) setAnalysisResult(null);
       await refreshSyllabi();
     } catch (requestError) {
-      setError(
-        requestError.response?.data?.message ||
-          "The syllabus could not be deleted."
-      );
+      setError(requestMessage(requestError, "delete the syllabus"));
+    } finally {
+      setDeletingId(null);
     }
   }
 
   async function handleAnalyze(syllabusId) {
+    const syllabus = syllabi.find((item) => item.id === syllabusId);
+    if (
+      !canAnalyzeSyllabus(syllabus) ||
+      analyzingId === syllabusId ||
+      syllabus.analysis_status === "running"
+    ) {
+      return;
+    }
+
     setError("");
     setNotice("");
+    setNoticeTone("success");
     setAnalyzingId(syllabusId);
     try {
       const response = await syllabusAPI.analyze(syllabusId);
+      if (response.data.data.analysis_status === "running") {
+        setNotice(response.data.message || "Analysis started. Its status will update automatically.");
+        setNoticeTone("pending");
+        setSyllabi((current) => current.map((item) => (
+          item.id === syllabusId
+            ? { ...item, analysis_status: "running", analysis_error: null }
+            : item
+        )));
+        try {
+          await refreshSyllabi();
+        } catch {
+          // Keep the saved row marked running so the normal status poll can retry.
+        }
+        return;
+      }
       const units = response.data.data.units || [];
       setAnalysisResult({ syllabusId, units });
-      setNotice(response.data.message);
-      await refreshSyllabi();
+      setNotice("Syllabus analyzed successfully. Your saved units and topics are ready below.");
+      try {
+        await refreshSyllabi();
+      } catch {
+        // The saved unit response is already displayed; a list refresh can be retried later.
+      }
     } catch (requestError) {
-      setError(
-        requestError.response?.data?.message ||
-          "Syllabus analysis could not be started."
-      );
+      setError(requestMessage(requestError, "analyze the syllabus"));
+      try {
+        await refreshSyllabi();
+      } catch {
+        // Preserve the analysis error while keeping the saved upload available.
+      }
     } finally {
       setAnalyzingId(null);
     }
   }
 
-  async function handleRetryExtraction(syllabusId) {
-    setError("");
-    setNotice("");
-    setExtractingId(syllabusId);
-    try {
-      const response = await syllabusAPI.extract(syllabusId);
-      setNotice(response.data.message);
-      await refreshSyllabi();
-    } catch (requestError) {
-      setError(
-        requestError.response?.data?.message ||
-          "Local text extraction could not be completed. Check the file parser and try again."
-      );
-      try {
-        await refreshSyllabi();
-      } catch {
-        // Keep the extraction error visible even if refreshing the list fails.
-      }
-    } finally {
-      setExtractingId(null);
-    }
-  }
-
   async function handleViewUnits(syllabusId) {
     setError("");
+    setViewingId(syllabusId);
     try {
       const response = await syllabusAPI.units(syllabusId);
       setAnalysisResult({ syllabusId, units: response.data.data.units || [] });
     } catch (requestError) {
-      setError(requestError.response?.data?.message || "Unable to load extracted units.");
-    }
-  }
-
-  async function handleGenerateBank(topicBankId) {
-    setError("");
-    setNotice("");
-    setGeneratingBankId(topicBankId);
-    try {
-      const response = await topicBanksAPI.generate(topicBankId);
-      setNotice(response.data.message);
-    } catch (requestError) {
-      setError(requestError.response?.data?.message || "Question generation is unavailable.");
+      setError(requestMessage(requestError, "load the saved units"));
     } finally {
-      setGeneratingBankId(null);
-      if (analysisResult) {
-        await handleViewUnits(analysisResult.syllabusId);
-      }
+      setViewingId(null);
     }
   }
 
@@ -242,12 +242,16 @@ function MySyllabus() {
         <div>
           <span className="eyebrow">MY SYLLABUS</span>
           <h1>Your syllabus. Your starting point.</h1>
-          <p>Upload a subject syllabus. Files are stored privately with your account.</p>
+          <p>Upload your syllabus to organize your learning units and topics.</p>
         </div>
       </div>
 
       {error && <p className="auth-error" role="alert">{error}</p>}
-      {notice && <p className="success-message" role="status">{notice}</p>}
+      {notice && (
+        <p className={`success-message${noticeTone === "pending" ? " notice-pending" : ""}`} role="status">
+          {notice}
+        </p>
+      )}
 
       <section className="syllabus-workspace">
         <form className="syllabus-form" onSubmit={handleUpload}>
@@ -304,9 +308,7 @@ function MySyllabus() {
           <button className="main-btn" type="submit" disabled={uploading || subjects.length === 0}>
             {uploading ? "Uploading and extracting..." : "Upload syllabus"}
           </button>
-          <p className="syllabus-processing-note">
-            Text extraction runs locally. PNG/JPG files need Tesseract OCR installed on the computer running Flask, with tesseract.exe available on PATH. Gemini runs only after you click Analyze.
-          </p>
+          <p className="syllabus-processing-note">Upload your syllabus to organize your learning units and topics.</p>
         </form>
 
         <section className="syllabus-list" aria-labelledby="syllabi-heading">
@@ -323,102 +325,97 @@ function MySyllabus() {
             />
           ) : (
             <div className="syllabus-record-list">
-              {syllabi.map((syllabus) => (
-                <article className="syllabus-record" key={syllabus.id}>
+              {syllabi.map((syllabus) => {
+                const analysisAvailable = canAnalyzeSyllabus(syllabus);
+                const rowBusy = analyzingId === syllabus.id || deletingId === syllabus.id || viewingId === syllabus.id || syllabus.analysis_status === "running";
+
+                return (
+                  <article className="syllabus-record" key={syllabus.id}>
                   <div>
                     <strong>{syllabus.file_name}</strong>
-                    <span>{syllabus.subject?.name || "Subject"} · file {syllabus.status} · analysis {syllabus.analysis_status}</span>
+                    <span>{syllabus.subject?.name || "Subject"}</span>
                     <p className="syllabus-state-message" role="status">{syllabusStatusMessage(syllabus)}</p>
                   </div>
                   <div className="syllabus-record-actions">
                     {syllabus.analysis_status === "completed" ? (
-                      <button type="button" className="outline-btn" onClick={() => handleViewUnits(syllabus.id)}>View units</button>
+                      <button type="button" className="outline-btn" disabled={rowBusy} onClick={() => handleViewUnits(syllabus.id)}>
+                        {viewingId === syllabus.id ? "Loading units…" : "View units"}
+                      </button>
                     ) : (
                       <>
-                        {!syllabus.text_available && (
+                        {analysisAvailable ? (
                           <button
                             type="button"
                             className="outline-btn"
-                            disabled={extractingId === syllabus.id}
-                            onClick={() => handleRetryExtraction(syllabus.id)}
+                            disabled={
+                              rowBusy ||
+                              syllabus.analysis_status === "running"
+                            }
+                            onClick={() => handleAnalyze(syllabus.id)}
                           >
-                            {extractingId === syllabus.id ? "Extracting locally..." : "Retry text extraction"}
+                            {analyzeButtonLabel(syllabus, analyzingId === syllabus.id)}
                           </button>
+                        ) : (
+                          <span
+                            className="outline-btn analysis-waiting"
+                            aria-disabled="true"
+                            title="Analysis is available after text extraction is complete."
+                          >
+                            {syllabus.text_available === true
+                              ? "Extraction needs attention"
+                              : syllabus.status === "processing" ? "Reading syllabus…" : "Needs a readable file"}
+                          </span>
                         )}
-                        <button
-                          type="button"
-                          className="outline-btn"
-                          disabled={!syllabus.text_available || syllabus.status !== "processed" || analyzingId === syllabus.id || syllabus.analysis_status === "running"}
-                          onClick={() => handleAnalyze(syllabus.id)}
-                        >
-                          {analyzingId === syllabus.id || syllabus.analysis_status === "running"
-                            ? "Analyzing..."
-                            : syllabus.analysis_status === "failed"
-                              ? "Retry Gemini analysis"
-                              : syllabus.text_available
-                                ? "Analyze with Gemini"
-                                : "Waiting for extracted text"}
-                        </button>
                       </>
                     )}
-                    <button type="button" className="outline-btn" onClick={() => handleDelete(syllabus.id)}>Delete</button>
+                    <button type="button" className="outline-btn" disabled={rowBusy} onClick={() => handleDelete(syllabus.id)}>
+                      {deletingId === syllabus.id ? "Deleting…" : "Delete"}
+                    </button>
                   </div>
-                </article>
-              ))}
+                  </article>
+                );
+              })}
             </div>
           )}
         </section>
       </section>
 
-      {extractedText && (
-        <section className="extracted-text-panel">
-          <h2>Extracted text preview</h2>
-          <pre>{extractedText}</pre>
-          <p>Unit and topic analysis will be added in a later phase.</p>
-        </section>
-      )}
-
       {analysisResult && (
-        <section className="extracted-text-panel">
-          <h2>Extracted units and topics</h2>
+        <section className="extracted-text-panel unit-overview" aria-labelledby="unit-overview-heading">
+          <div className="unit-overview-heading">
+            <div>
+              <span className="eyebrow">YOUR LEARNING MAP</span>
+              <h2 id="unit-overview-heading">Choose a unit to begin</h2>
+              <p>Each unit has two required 25-question sets. Score at least 36/50 combined to move forward.</p>
+            </div>
+            <span className="unit-count-pill">{analysisResult.units.length} {analysisResult.units.length === 1 ? "unit" : "units"}</span>
+          </div>
           {analysisResult.units.length === 0 ? (
             <EmptyState title="No units detected" description="No unit or topic records were returned for this syllabus." />
           ) : (
-            <div className="extracted-unit-list">
+            <div className="unit-overview-grid">
               {analysisResult.units.map((unit) => (
-                <article className="extracted-unit" key={unit.id || unit.unit_no}>
-                  <div className="section-header">
-                    <div>
-                      <span className="eyebrow">UNIT {unit.unit_no}</span>
-                      <h3>{unit.title}</h3>
-                    </div>
-                    <span>{unit.has_coding ? "Coding" : "Theory"}</span>
+                <article className="unit-overview-card" key={unit.id || unit.unit_no}>
+                  <div className="unit-card-topline">
+                    <span className="unit-number">UNIT {String(unit.unit_no).padStart(2, "0")}</span>
+                    <span className="unit-kind">{unit.has_coding ? "Coding" : "Theory"}</span>
                   </div>
-                  <ul>
-                    {unit.topics.map((topic) => (
-                      <li key={topic.id || topic.name}>
-                        <span>{topic.name}</span>
-                        <small>{topic.bank_status} · {topic.generated_count}/{topic.target_count}</small>
-                        {topic.needs_revision && <span className="needs-revision-label">Needs Revision</span>}
-                        {topic.bank_status === "paused" && (
-                          <small role="status">
-                            Generation paused: {topic.bank_status_message || "waiting for the Gemini quota window or provider rate limit to clear."}
-                          </small>
-                        )}
-                        {topic.bank_status !== "ready" && (
-                          <button
-                            className="outline-btn"
-                            type="button"
-                            disabled={generatingBankId === topic.topic_bank_id}
-                            onClick={() => handleGenerateBank(topic.topic_bank_id)}
-                          >
-                            {generatingBankId === topic.topic_bank_id ? "Queued..." : "Generate question bank"}
-                          </button>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                  <p>{unit.levels.length} level stages created from this real unit.</p>
+                  <h3>{unit.title}</h3>
+                  <p className="unit-topic-summary">
+                    {unit.topics.slice(0, 3).map((topic) => topic.name).join(" · ")}
+                    {unit.topics.length > 3 ? ` · +${unit.topics.length - 3} more` : ""}
+                  </p>
+                  <p className="unit-readiness">
+                    <span className={`readiness-dot ${unit.topics.every((topic) => topic.bank_status === "ready") ? "is-ready" : "is-preparing"}`} />
+                    {unit.topics.every((topic) => topic.bank_status === "ready") ? "Questions ready" : "Questions prepare when you open this unit"}
+                  </p>
+                  <button
+                    className="main-btn unit-open-button"
+                    type="button"
+                    onClick={() => navigate(`/student/unit/${unit.id}`)}
+                  >
+                    View unit <span aria-hidden="true">→</span>
+                  </button>
                 </article>
               ))}
             </div>

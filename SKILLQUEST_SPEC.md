@@ -22,7 +22,7 @@
 
 **Name:** SkillQuest, a Gamified, Story-Driven Adaptive Learning Platform
 
-**Idea:** A student uploads a syllabus. AI extracts units and topics. For every **new subtopic**, an optional Gemini job creates a bank of saved four-option MCQs, which are reused. Every unit offers two alternative 25-question quizzes, A and B. Both use a mixed-difficulty plan and adaptive question selection. Coding subjects use MCQs about code output, debugging, tracing and programming logic; they never open a code editor or create a separate code quiz. The system records responses, hints and tab switches, helps students recover with easier unseen questions, marks subtopics needing revision, and provides evidence-based analytics.
+**Idea:** A student uploads a syllabus. AI extracts units and topics. For every **new subtopic**, an optional Gemini job creates a bank of saved four-option MCQs, which are reused. Every unit requires two 25-question sets, Set 1 (Quiz A) and Set 2 (Quiz B), in one assessment. Both use a mixed-difficulty plan and adaptive question selection. Coding subjects use MCQs about code output, debugging, tracing and programming logic; they never open a code editor or create a separate code quiz. The next unit unlocks only after both sets are completed with at least 36/50 combined correct answers; earlier passed progress is grandfathered. The system records responses, XP-powered hints and tab switches, helps students recover with easier unseen questions, marks subtopics needing revision, and provides evidence-based analytics.
 
 **Focus subjects:** interview-relevant subjects. Examples: Data Structures, Java, Python, C++, Operating Systems, DBMS, Computer Networks. Some are theory-only (e.g. OS), some are coding.
 
@@ -76,23 +76,27 @@
 - **Subject:** e.g. "Data Structures". Has a type: `coding` or `theory`. Coding subjects have a `language` (python / java / cpp).
 - **Unit:** part of a subject. Has `has_coding` (true/false) as subject-content metadata. It never changes quiz type or exposes code-editor UI.
 - **Topic:** part of a unit. Each topic is linked to a **topic bank** (global, shared by all students).
-- **Topic bank:** target 80 saved questions for one subtopic. **Generated once; reused by every student.**
-- **Quiz:** one of two alternatives for a unit: Quiz A or Quiz B. Each contains exactly 25 MCQs.
-- **Run:** one student's attempt at Quiz A or Quiz B.
+- **Topic bank:** target 80 saved questions for one subtopic. Banks are global reusable assets keyed by subject, topic, language and content mode. Students with the same topic key reuse the saved bank and its questions instead of generating another copy. Deleting one student's syllabus removes that student's syllabus tree and learning history, but never deletes shared topic banks, questions or generation jobs.
+- **Unit assessment:** one required assessment made of Set 1 and Set 2, each exactly 25 MCQs and shown to students as Quiz A and Quiz B.
+- **Run:** one student's attempt at one 25-question set within a unit assessment. The two runs share one parent assessment and one question-history pool.
 - **Subtopic:** the topic-bank-backed learning area used for question selection and revision tracking.
 - **Difficulty:** Easy, Moderate or Hard. Both quizzes use a mixed plan; students do not choose a single-difficulty mode.
 - **Needs Revision:** a subtopic state reached after five wrong answers on distinct questions from that subtopic across the student's attempts.
 
-### 5.1 Quiz choices per unit
-- Every unit displays two alternatives: **Quiz A** and **Quiz B**. Both are available without completing the other.
-- Each quiz has exactly 25 questions and uses four-option MCQs, regardless of subject type or unit `has_coding` value.
-- Passing either quiz at 70% or higher completes the unit's quiz requirement and unlocks the next unit. Completing the other quiz is optional.
-- Quiz A and Quiz B use separate planned question selections, but the student's question history is shared: no question may repeat across either quiz or any later attempt.
+### 5.1 Required two-set assessment per unit
+- Every unit displays **Set 1 (Quiz A)** and **Set 2 (Quiz B)**. Both sets are required for a new assessment; finishing Set 1 unlocks Set 2 regardless of Set 1's score.
+- Each set contains exactly 25 four-option MCQs, regardless of subject type or unit `has_coding` value. Set 1 uses standard MCQs; Set 2 emphasizes visual and applied MCQs when saved question data includes a supported visual. No visuals or questions are fabricated when the bank does not contain them.
+- Each set has its own descriptive score and completion outcome. A set-level pass alone never completes the unit or unlocks the next unit.
+- The combined assessment passes only when both sets are completed and the combined score is **strictly greater than 35/50**, which means at least **36 correct answers**. Exactly 35/50 (70%) fails.
+- Set 1 and Set 2, including later retries, share the student's no-repeat history. Starting a fresh assessment requires 50 eligible unseen saved MCQs; starting Set 2 requires 25 eligible unseen MCQs. If a bank runs out during a set, preserve its attempts and history and do not pass on a partial denominator.
+- A failed combined assessment remains in history. A retry is a fresh Set 1 + Set 2 pair and uses only eligible questions the student has never seen.
+- Existing passed progress from the previous single-quiz design remains grandfathered and does not get re-locked. The combined rule governs assessments created after this change.
 
-### 5.2 Question count and scoring
-- Every run contains exactly **25 questions**; students do not select the run size or a single-difficulty mode.
-- Pass mark: **at least 70%** of the 25 questions. A failed quiz can be retried using only questions the student has never seen before.
-- Questions have Easy, Moderate or Hard difficulty and an individual stored time limit. Use the existing MCQ time settings (180 seconds normally, 300 seconds for complex MCQs), subject to configuration.
+### 5.2 Question count, scoring and timers
+- Every set run contains exactly **25 questions**; students do not select the run size or a single-difficulty mode. Each set targets 8 Easy, 11 Moderate and 6 Hard questions; adaptive selection may adjust the delivered mix.
+- Score the unit assessment across all 50 questions. Set scores remain visible, but only the combined >=36 correct rule unlocks the next unit.
+- Difficulty timers are Easy 120 seconds, Moderate 180 seconds and Hard 300 seconds. The server validates expiry from the saved attempt start time. Refreshing or reconnecting resumes the remaining wall-clock time; it does not restart the timer.
+- When a bank is exhausted early, preserve the partial attempt and score it against the fixed set size. It cannot pass using a reduced denominator.
 
 ---
 
@@ -105,14 +109,15 @@ Register/Login
  -> AI extracts Units -> Topics + has_coding per unit (student can edit)
     (coding subject: student picks language Python/Java/C++)
  -> New topics get question banks generated in background (progress shown)
- -> Unit page -> Quiz A and Quiz B (both available, 25 MCQs each)
- -> Start either quiz with its fixed mixed-difficulty plan
+ -> Unit page -> required Set 1 and Set 2 (25 MCQs each; Set 2 opens after Set 1 is completed)
+ -> Start Set 1 with its fixed mixed-difficulty target plan
  -> Play: one question at a time with timer and optional stored hint
       - after a wrong answer, prioritize an unseen easier MCQ from the same subtopic
       - if correct on the easier question, resume the planned mixed selection
       - if still wrong, continue learning in that subtopic while unseen questions remain
- -> Run ends: score shown; >=70% pass completes the unit quiz requirement and unlocks the next unit
-              <70% -> retry with unseen questions; Needs Revision remains a subtopic-level signal
+ -> Set 1 ends: show its score and open Set 2; do not unlock the next unit
+ -> Set 2 ends: combined score shown; >=36/50 passes and unlocks the next unit
+                <=35/50 -> preserve history and offer a fresh assessment when 50 unseen questions are available
  -> Student and teacher reports show subtopic accuracy by difficulty and supporting attempts
 ```
 
@@ -187,10 +192,10 @@ Prompt rules (put in `prompts.py`):
 - Quiz A, Quiz B and all retries share the student's history. Each question is recorded when served and cannot be served again to that student.
 
 ### 8.2 Planned mixed difficulty
-Each 25-question quiz starts with a target plan of 8 Easy, 11 Moderate and 6 Hard questions. This is a target, not a constraint that overrides adaptive learning. Track planned difficulty separately from delivered difficulty so an adaptive easier question does not silently erase its planned slot. Borrow from the nearest available difficulty only when no unseen question exists at the planned difficulty. There is no single-difficulty selection mode.
+Each 25-question set starts with a target plan of 8 Easy, 11 Moderate and 6 Hard questions. This is a target, not a constraint that overrides adaptive learning. Track planned difficulty separately from delivered difficulty so an adaptive easier question does not silently erase its planned slot. Borrow from the nearest available difficulty only when no unseen question exists at the planned difficulty. There is no single-difficulty selection mode.
 
 ### 8.3 Wrong-answer adaptation and revision state
-- Every delivered question, including an adaptive follow-up, consumes one of the quiz's 25 slots; adaptation substitutes for a planned selection and never extends the quiz length.
+- Every delivered question, including an adaptive follow-up, consumes one of the set's 25 slots; adaptation substitutes for a planned selection and never extends the set length.
 - After a wrong answer, prioritize a different, unseen MCQ from the same subtopic at an easier difficulty, where available.
 - If the student answers that easier question correctly, resume the planned mixed selection.
 - If it is wrong, continue selecting unseen questions from that same subtopic while available, prioritizing further easier questions. Never repeat an item.
@@ -198,7 +203,7 @@ Each 25-question quiz starts with a target plan of 8 Easy, 11 Moderate and 6 Har
 - Preserve question, subtopic, delivered difficulty, correctness, hint usage, tab-switch count and response time for each attempt so student and teacher views can show evidence and accuracy by difficulty.
 
 ### 8.4 Topic choice and availability
-Use each question's topic-bank link as its subtopic identity. Adaptive follow-ups prioritize the just-missed subtopic; otherwise select across that unit's subtopics according to the planned mix. If unseen questions run out before 25 are served, end early, report exhaustion, and score against the full 25-question quiz rather than a partial denominator.
+Use each question's topic-bank link as its subtopic identity. Adaptive follow-ups prioritize the just-missed subtopic; otherwise select across that unit's subtopics according to the planned mix. If unseen questions run out before 25 are served, end the set early, report exhaustion, and score against the full 25-question set rather than a partial denominator.
 
 ---
 
@@ -206,7 +211,8 @@ Use each question's topic-bank link as its subtopic identity. Adaptive follow-up
 
 - Every gameplay item is an MCQ with options A, B, C and D, including programming-related questions. A code snippet may appear as question content, but no code editor, typed-code answer, hidden test case or separate code quiz exists.
 - Compare the submitted option on the server. Before submission, responses must exclude `correct_option`, answer explanations, and any answer-bearing private metadata. After submission, return correctness and explanation.
-- Hints come only from the selected question's stored `hint`; opening one increments `attempts.hints_viewed`. Gameplay and hint routes never call Gemini.
+- Hints come only from the selected question's stored `hint`; a non-empty hint costs 10 XP, is charged once per question, and each set allows up to five hints. Deduct XP only after successfully granting the stored hint. Expose balance and remaining count. Gameplay and hint routes never call Gemini.
+- Easy, Moderate and Hard questions use 120, 180 and 300 second timers. Validate expiry on the server from `attempts.started_at`; refresh resumes remaining time instead of resetting it.
 - Track response time on the attempt. Record tab-switch events/counts for analytics, but tab switches alone never fail, abandon or lower the score of a quiz.
 - A wrong answer is still an ordinary wrong answer for scoring. Adaptive same-subtopic follow-ups are extra learning selections governed by Section 8; they do not create a quiz failure state on their own.
 
@@ -228,9 +234,9 @@ Use each question's topic-bank link as its subtopic identity. Adaptive follow-up
 **If `visual_data` is invalid or a renderer throws, show the question without the visual. Never crash.**
 
 **Animations / game feel (framer-motion, canvas-confetti):**
-- Animated unit map: Quiz A/B are shown as alternatives; the next unit unlocks after either is passed.
-- Correct answer: green pulse + "+XP" counter animation. Wrong answer: gentle shake.
-- Quiz pass: confetti and clear unit-completion status. Progress bar across the top of a run.
+- Animated unit map: required Set 1/Set 2 are shown together; Set 2 unlocks after Set 1 finishes, and the next unit unlocks only after the combined pass.
+- Correct answer: green pulse. Wrong answer: gentle shake. Show assessment XP only when awarded after a combined pass; hint costs update the balance.
+- Combined assessment pass: confetti and clear unit-completion status. Progress bar across each 25-question set.
 - Timer: circular countdown, turns red in the last 20%.
 - Keep it light and fast; no heavy assets.
 
@@ -268,10 +274,11 @@ The currently implemented `tab_switch` event goes to `POST /api/attempts/<id>/ev
 
 ## 12. XP, Streaks, Badges
 
-- Quiz completion XP: `base = 10 x number_of_correct_answers`; do not apply a single-difficulty multiplier because every quiz uses a mixed plan. Bonus +50 for passing on the first run.
+- Award XP once when a new combined unit assessment passes: `10 x combined correct answers`, plus 50 XP for the first passed assessment of that unit. Failed or partial assessments award no completion XP. Existing historical XP is preserved.
+- A stored hint costs 10 XP, is charged only when a non-empty hint is successfully granted, and is granted at most once per question. Limit each 25-question set to five hints; expose the remaining hint count and XP balance. If XP is insufficient, do not expose the hint or deduct XP.
 - Streak = consecutive days with at least one completed question.
 - Seed badges: First Quiz, 3-Day Streak, Unit Complete, Speedster (10 answers under 30% of time limit in one run), Comeback (pass a quiz after a failed attempt).
-- Do not gate the next unit behind both quizzes; either quiz pass completes the requirement.
+- Unlock the next unit only after both sets are complete and the combined score is at least 36/50. Preserve any unit progress already passed under the previous single-quiz rule.
 
 ---
 
@@ -423,10 +430,28 @@ CREATE TABLE level_progress (
   FOREIGN KEY (level_id) REFERENCES levels(id) ON DELETE CASCADE
 );
 
+CREATE TABLE unit_assessments (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  unit_id INT NOT NULL,
+  status ENUM('in_progress','passed','failed','abandoned') NOT NULL DEFAULT 'in_progress',
+  question_count INT NOT NULL DEFAULT 50 CHECK (question_count = 50),
+  correct_count INT NOT NULL DEFAULT 0,
+  score_pct FLOAT NOT NULL DEFAULT 0,
+  hint_xp_spent INT NOT NULL DEFAULT 0,
+  xp_earned INT NOT NULL DEFAULT 0,
+  started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  finished_at TIMESTAMP NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (unit_id) REFERENCES units(id) ON DELETE CASCADE
+);
+
 CREATE TABLE level_runs (
   id INT AUTO_INCREMENT PRIMARY KEY,
   user_id INT NOT NULL,
   level_id INT NOT NULL,
+  assessment_id INT NULL,
+  set_number TINYINT NULL,
   question_count INT NOT NULL,
   difficulty_mode ENUM('beginner','intermediate','hard') NULL,
   status ENUM('in_progress','passed','failed','abandoned') NOT NULL DEFAULT 'in_progress',
@@ -437,7 +462,9 @@ CREATE TABLE level_runs (
   started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   finished_at TIMESTAMP NULL,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-  FOREIGN KEY (level_id) REFERENCES levels(id) ON DELETE CASCADE
+  FOREIGN KEY (level_id) REFERENCES levels(id) ON DELETE CASCADE,
+  FOREIGN KEY (assessment_id) REFERENCES unit_assessments(id) ON DELETE SET NULL,
+  UNIQUE KEY uq_assessment_set_number (assessment_id, set_number)
 );
 
 CREATE TABLE user_question_history (
@@ -537,7 +564,7 @@ CREATE TABLE user_badges (
 );
 ```
 
-**Migration compatibility:** New gameplay creates only 25-question MCQ quizzes and no longer asks students for a difficulty mode. Existing runs and question banks may contain legacy sizes, difficulty values, question types, code fields, secret clues or hints. Preserve historical rows and columns unless a reviewed migration safely archives or transforms them. The application must generate and serve only four-option MCQs; a legacy enum value does not authorize code UI or code-question delivery. Preserve history and attempt foreign-key relationships.
+**Migration compatibility:** New gameplay creates 25-question MCQ set runs grouped into 50-question unit assessments and no longer asks students for a difficulty mode. Existing runs and question banks may contain legacy sizes, difficulty values, question types, code fields, secret clues or hints. Preserve historical rows and columns unless a reviewed migration safely archives or transforms them. The application must generate and serve only four-option MCQs; a legacy enum value does not authorize code UI or code-question delivery. Preserve history and attempt foreign-key relationships. Legacy single-quiz passes remain grandfathered; new assessments use the combined 36/50 rule.
 
 **Strength rule (topic_performance):** accuracy >= 75% -> `strong`; 40-74% -> `average`; < 40% -> `weak`. Recalculate after every attempt.
 
@@ -549,7 +576,7 @@ CREATE TABLE user_badges (
 
 **Subjects / syllabus**
 - `POST /subjects` `{name, domain}` | `GET /subjects`
-- `POST /subjects/<id>/syllabus` (multipart pdf/txt/image) -> extract text -> **one Gemini call** -> save units/topics -> attach or create topic banks (reuse existing by `topic_key`) -> queue generation only for new banks
+- `POST /subjects/<id>/syllabus` (multipart pdf/txt/image) -> extract text -> **one Gemini call** -> save units/topics -> attach or create topic banks (reuse existing by `topic_key`) -> queue generation only for new banks. Deleting a syllabus removes only that student's syllabus, unit tree, learning history and stored file. Global topic banks, saved questions and generation jobs are preserved, including when no syllabus currently references them, so another student's matching topic can reuse them.
 - `PUT /subjects/<id>` (student edits `subject_type`, `language`)
 - `PUT /units/<id>` (edit title, `has_coding`; if `has_coding` changes, recreate that unit's levels and ensure banks match, see note) | `PUT /topics/<id>`
 - `GET /subjects/<id>/units` (units, topics, progress %)
@@ -558,8 +585,8 @@ CREATE TABLE user_badges (
 > Note: changing `has_coding` or `language` changes the `topic_key`, so it may need a new bank. Reuse if it exists, otherwise queue generation.
 
 **Gameplay**
-- `GET /units/<id>/levels` (compatibility route; returns Quiz A and Quiz B, per-user availability and progress; both quizzes are alternatives)
-- `POST /levels/<id>/runs` `{}` -> always creates a 25-question run for an unlocked Quiz A or B, with the 8/11/6 target mix; no difficulty or count selection.
+- `GET /units/<id>/levels` (compatibility route; returns required Set 1 and Set 2, per-user availability and progress; Set 2 opens after all 25 Set 1 questions finish)
+- `POST /levels/<id>/runs` `{}` -> creates/resumes one 25-question set in its parent 50-question assessment; Set 2 requires completed Set 1 and 25 unseen eligible questions. A new Set 1 requires 50 unseen eligible questions.
 - `GET /runs/<id>/next` -> next unseen MCQ (all four options; **never includes correct option, explanation, or hint before submission**) plus `attempt_id`, `seq_no`, planned/delivered difficulty, time limit and progress. After a wrong answer, prioritize an unseen easier MCQ from the same subtopic. Returns `{finished: true, result}` after completion or bank exhaustion.
 - `POST /attempts/<id>/submit` `{answer: "A"|"B"|"C"|"D"}` -> server validates ownership and elapsed time, records correctness, response time and score; then returns correctness and explanation.
 - `POST /attempts/<id>/timeout`
@@ -583,14 +610,14 @@ CREATE TABLE user_badges (
 2. **Auth:** register/login/me, JWT, role guards, login/register pages, protected routes.
 3. **Subjects + syllabus:** file parsing, `llm_service.py` (Gemini + demo mode), syllabus call, units/topics editor UI (with `has_coding` toggle and language picker), topic-bank reuse logic.
 4. **Question bank generation:** MCQ-only generation worker, batch size at most 20, daily budget/pacing, safe pause/resume, validation, dedupe, status endpoint + progress UI. Demo questions are restricted to an isolated non-production demo database.
-5. **Quiz map + run start:** create Quiz A and Quiz B alternatives for each unit, show both as available, fix runs at 25 questions, and unlock the next unit when either quiz is passed.
+5. **Quiz map + run start:** create two 25-question sets per unit and unlock Set 2 after Set 1 completes; only a combined score of at least 36/50 unlocks the next unit.
 6. **MCQ gameplay:** play screen, timer, global no-repeat history, planned 8/11/6 mixed difficulty, submit/timeout, score against 25, results and progress update. No selected difficulty mode or question count.
 7. **Visuals + animations:** all visual renderers (Section 10) with safe fallbacks, game animations.
 8. **Adaptive learning:** after a wrong answer prioritize an unseen easier MCQ from the same subtopic; continue there after another wrong answer; resume planned selection after an easier correct answer. Mark Needs Revision after five distinct wrong questions; never automatically fail a quiz for this state.
 9. **Hints and study support:** serve stored question hints, record hint use, and show saved explanations. No gameplay Gemini calls.
 10. **Behaviour tracking:** frontend events, `/events`, response times and tab-switch counts. Tab switches are evidence only and never auto-fail.
 11. **Analytics:** `topic_performance`, student pages, unit report with "why" lines, teacher evidence grouped by subtopic/difficulty, teacher dashboard and LLM usage/budget panel.
-12. **Gamification polish, demo data, README, tests:** badges and streaks; any sample questions/accounts stay in a dedicated non-production demo database; never seed fake production attempts or progress. Test bank reuse, no-repeat across Quiz A/B, adaptive same-subtopic selection, Needs Revision threshold, tracking, 25-question scoring and either-quiz unit unlock.
+12. **Gamification polish, demo data, README, tests:** badges and streaks; any sample questions/accounts stay in a dedicated non-production demo database; never seed fake production attempts or progress. Test bank reuse, no-repeat across both assessment sets, adaptive same-subtopic selection, Needs Revision threshold, XP hint limits, timers, tracking, 25-question set scoring and combined unit unlock.
 13. **Teacher ML insights:** use saved chronological attempts for evaluated Logistic Regression revision-risk estimates and scaled K-Means performance patterns; preserve rule-based Needs Revision and show insufficient-data states where required.
 
 ---
@@ -627,4 +654,4 @@ skillquest/
 Payments, email verification, social login, multiplayer, code editors and code execution, mobile apps, AI image generation.
 
 ## 19. Definition of Done
-A student can upload a syllabus, see units/topics and saved MCQ banks, choose Quiz A or B (25 questions), receive the target 8/11/6 mix with adaptive same-subtopic easier follow-ups, never see a repeated question across either quiz or retries, and complete the unit requirement by passing either quiz at 70% or higher. Each subtopic bank targets 80 MCQs with a 26/35/19 Easy/Moderate/Hard distribution. Generation checks exact normalized hashes and local near-duplicate wording before saving, with replacements requested only as needed under the daily budget and resumable-job rules. Five distinct wrong answers mark only that subtopic Needs Revision. Student and teacher views show subtopic evidence by difficulty. Hints are stored, tab switches never auto-fail, and gameplay works without Gemini. Changing any UI field never leaves the database, migration, schema.sql, seed or docs out of sync.
+A student can upload a syllabus, see units/topics and saved MCQ banks, complete required Set 1 and Set 2 (25 questions each), receive the target 8/11/6 mix with adaptive same-subtopic easier follow-ups, and never see a repeated question across the sets or retries. The next unit unlocks only after at least 36 of 50 answers are correct; exactly 35 fails. Existing passes remain grandfathered. Each subtopic bank targets 80 MCQs with a 26/35/19 Easy/Moderate/Hard distribution. Generation checks exact normalized hashes and local near-duplicate wording before saving, with replacements requested only as needed under the daily budget and resumable-job rules. Five distinct wrong answers mark only that subtopic Needs Revision. Student and teacher views count each combined assessment once while showing its two set scores. Hints cost 10 XP each, with at most five per set and one charge per question; timers are 120/180/300 seconds by difficulty and resume from server time. Tab switches never auto-fail, and gameplay works without Gemini. Changing any UI field never leaves the database, migration, schema.sql, seed or docs out of sync.

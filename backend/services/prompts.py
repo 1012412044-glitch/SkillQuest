@@ -82,7 +82,7 @@ Return only JSON matching the supplied schema. Identify numbered units and meani
 
 Selected subject: {subject_name}
 Syllabus text:
-{extracted_text[:100000]}"""
+{extracted_text}"""
 
 
 def question_chunk_prompt(subject_name, topic_name, type_group, difficulty, count, language):

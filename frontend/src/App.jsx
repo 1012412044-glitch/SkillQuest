@@ -1,12 +1,10 @@
-import {
+﻿import {
   useEffect,
   useState
 } from "react";
 
 import {
   Navigate,
-  NavLink,
-  Outlet,
   Route,
   Routes,
   Link,
@@ -17,10 +15,14 @@ import {
 
 import { analyticsAPI, authAPI, levelsAPI, runsAPI, subjectsAPI } from "./services/api";
 import EmptyState from "./components/EmptyState";
+import StudentLayout from "./layouts/StudentLayout";
 import MySyllabus from "./pages/MySyllabus";
+import UnitDetail from "./pages/UnitDetail";
+import LearningQuests from "./pages/LearningQuests";
 import QuizScreen from "./pages/QuizScreen";
 import StudentAnalytics from "./pages/Analytics";
-import "./index.css";
+import TeacherAnalytics from "./pages/TeacherAnalytics";
+import ActivityIcon from "./components/ActivityIcon";
 
 
 /* =========================================================
@@ -97,6 +99,8 @@ function App() {
         element={<Login />}
       />
 
+      <Route path="/account-recovery" element={<AccountRecovery />} />
+
       <Route
         path="/register"
         element={<Register />}
@@ -130,8 +134,18 @@ function App() {
         />
 
         <Route
+          path="quests"
+          element={<LearningQuests />}
+        />
+
+        <Route
           path="subject/:subjectId"
           element={<SubjectUnits />}
+        />
+
+        <Route
+          path="unit/:unitId"
+          element={<UnitDetail />}
         />
 
         <Route
@@ -163,7 +177,7 @@ function App() {
         path="/teacher"
         element={
           <RequireRole role="teacher">
-            <TeacherDashboard />
+            <TeacherAnalytics />
           </RequireRole>
         }
       />
@@ -424,7 +438,7 @@ function Login() {
               ☑ Remember me
             </span>
 
-            <button type="button">
+            <button type="button" onClick={() => navigate("/account-recovery")}>
               Forgot password?
             </button>
 
@@ -480,6 +494,63 @@ function Login() {
 
 }
 
+function AccountRecovery() {
+  const navigate = useNavigate();
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  async function submit(event) {
+    event.preventDefault();
+    setError("");
+    setMessage("");
+    if (password !== confirmPassword) {
+      setError("The passwords do not match.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const response = await authAPI.resetPassword({
+        email,
+        new_password: password,
+        confirm_new_password: confirmPassword,
+      });
+      setMessage(response.data.message || "Password updated. You can sign in now.");
+      setPassword("");
+      setConfirmPassword("");
+    } catch (requestError) {
+      setError(requestError.response?.data?.message || "Unable to reset the password.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div className="auth-screen">
+      <AuthBrand />
+      <div className="auth-right">
+        <form className="auth-form" aria-labelledby="recovery-title" onSubmit={submit}>
+          <button type="button" className="back-text" onClick={() => navigate("/login")}>← Back to sign in</button>
+          <h1 id="recovery-title">Reset your password.</h1>
+          <p className="auth-subtitle">Enter your registered email and choose a new password. Password reset is available while the API is running locally in development mode.</p>
+          <label>Registered email</label>
+          <input type="email" required autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} />
+          <label>New password</label>
+          <input type="password" required minLength={8} maxLength={72} autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} />
+          <label>Confirm new password</label>
+          <input type="password" required minLength={8} maxLength={72} autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} />
+          {error && <p className="auth-error" role="alert">{error}</p>}
+          {message && <p className="auth-success" role="status">{message}</p>}
+          <button className="main-btn" type="submit" disabled={loading}>{loading ? "Updating password..." : "Reset password →"}</button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 
 /* =========================================================
    REGISTER
@@ -493,13 +564,16 @@ function Register() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [role, setRole] = useState("student");
   const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
   const [loading, setLoading] = useState(false);
 
   async function submit(e) {
 
     e.preventDefault();
     setError("");
+    setSuccess("");
 
     if (password !== confirmPassword) {
       setError("The passwords do not match.");
@@ -508,12 +582,14 @@ function Register() {
 
     setLoading(true);
     try {
-      const response = await authAPI.register({ name, email, password });
-      const { access_token: accessToken, user } = response.data.data;
-
-      localStorage.setItem("skillquest_token", accessToken);
-      localStorage.setItem("skillquest_role", user.role);
-      navigate("/student");
+      const response = await authAPI.register({
+        name,
+        email,
+        password,
+        confirm_password: confirmPassword,
+        role,
+      });
+      setSuccess(response.data.message || "Account created successfully. Sign in to continue.");
     } catch (requestError) {
       setError(
         requestError.response?.data?.message ||
@@ -566,18 +642,20 @@ function Register() {
 
             <button
               type="button"
-              className="selected"
-              aria-pressed="true"
+              className={role === "student" ? "selected" : ""}
+              aria-pressed={role === "student"}
+              onClick={() => setRole("student")}
             >
               🎓 Student
             </button>
 
             <button
               type="button"
-              title="Teacher accounts must be created locally before sign in."
-              onClick={() => navigate("/login?role=teacher")}
+              className={role === "teacher" ? "selected" : ""}
+              aria-pressed={role === "teacher"}
+              onClick={() => setRole("teacher")}
             >
-              Teacher Login
+              Teacher
             </button>
 
           </div>
@@ -662,25 +740,24 @@ function Register() {
 
 
           {error && <p className="auth-error" role="alert">{error}</p>}
+          {success && <p className="auth-success" role="status">{success}</p>}
 
           <button
             className="main-btn"
             type="submit"
             disabled={loading}
           >
-            {loading ? "Creating account..." : "Create account →"}
+            {loading ? "Creating account..." : success ? "Create another account" : "Create account →"}
           </button>
 
 
           <p className="auth-bottom">
 
-            Already have an account?
+              Already have an account?
 
             <button
               type="button"
-              onClick={() =>
-                navigate("/login")
-              }
+              onClick={() => navigate(`/login?role=${role}`)}
             >
               Sign in →
             </button>
@@ -692,196 +769,6 @@ function Register() {
       </div>
 
     </div>
-
-  );
-
-}
-
-
-/* =========================================================
-   STUDENT LAYOUT
-========================================================= */
-
-function StudentLayout() {
-
-  return (
-
-    <div className="application">
-
-      <StudentSidebar />
-
-      <div className="application-main">
-
-        <Topbar />
-
-        <main className="content">
-
-          <Outlet />
-
-        </main>
-
-        <footer>
-          SkillQuest · Learn. Play.
-          Improve. Master.
-        </footer>
-
-      </div>
-
-    </div>
-
-  );
-
-}
-
-
-/* =========================================================
-   SIDEBAR
-========================================================= */
-
-function StudentSidebar() {
-
-  return (
-
-    <aside className="student-sidebar">
-
-      <Logo />
-
-
-      <div className="workspace">
-
-        <small>
-          STUDENT WORKSPACE
-        </small>
-
-        <strong>
-          SkillQuest workspace
-        </strong>
-
-        <span>
-          ⌄
-        </span>
-
-      </div>
-
-
-      <nav>
-
-        <NavLink
-          to="/student"
-          end
-        >
-          <span>▦</span>
-          Overview
-        </NavLink>
-
-
-        <NavLink to="/student/syllabus">
-          <span>▤</span>
-          My syllabus
-        </NavLink>
-
-
-        <NavLink to="/student/subjects">
-          <span>⌁</span>
-          Learning quests
-        </NavLink>
-
-
-        <NavLink to="/student/analytics">
-          <span>⌁</span>
-          My analytics
-        </NavLink>
-
-      </nav>
-
-
-      <div className="track-box">
-
-        <small>
-          YOUR LEARNING TRACK
-        </small>
-
-        <strong>
-          Technical interview readiness
-        </strong>
-
-        <span>
-          4 starting subjects · no syllabus yet
-        </span>
-
-      </div>
-
-
-      <div className="sidebar-bottom">
-
-        <span>
-          Help & resources
-        </span>
-
-        <span>
-          Settings
-        </span>
-
-      </div>
-
-    </aside>
-
-  );
-
-}
-
-
-/* =========================================================
-   TOPBAR
-========================================================= */
-
-function Topbar() {
-  const navigate = useNavigate();
-
-  function handleLogout() {
-    localStorage.removeItem("skillquest_token");
-    localStorage.removeItem("skillquest_role");
-    navigate("/login", { replace: true });
-  }
-
-  return (
-
-    <header className="topbar">
-
-      <strong>
-        SkillQuest workspace
-      </strong>
-
-
-      <div className="top-actions">
-
-        <button>
-          ⌕
-        </button>
-
-        <button>
-          ♧
-        </button>
-
-        <div className="avatar">
-          U
-        </div>
-
-        <span>
-          Account
-        </span>
-
-        <button
-          className="logout-button"
-          type="button"
-          onClick={handleLogout}
-        >
-          Sign out
-        </button>
-
-      </div>
-
-    </header>
 
   );
 
@@ -966,26 +853,37 @@ function SubjectCatalog({ compact = false }) {
     return <p className="auth-error" role="alert">{error}</p>;
   }
 
-  const cardClass = compact ? "subject-tile" : "large-subject";
+  const cardClass = compact ? "student-course-card" : "large-subject";
   return (
-    <div className={compact ? "subject-grid" : "four-subjects"}>
+    <div className={compact ? "student-course-grid" : "four-subjects"}>
       {subjects.map((subject) => (
         <button
           className={cardClass}
           key={subject.id}
           type="button"
-          onClick={() => navigate(`/student/subject/${subject.id}`)}
+          onClick={() => navigate(`/student/syllabus?subjectId=${subject.id}`)}
         >
-          <div className={compact ? "subject-icon" : "large-subject-icon"}>
-            {subject.code.slice(0, 2)}
-          </div>
-          <strong>{subject.name}</strong>
-          {!compact && <p>{subject.domain || "Technical interview preparation"}</p>}
-          <span className={compact ? "subject-status" : undefined}>
-            {subject.latest_syllabus
-              ? `Syllabus ${subject.latest_syllabus.status}`
-              : "No syllabus yet"}
-          </span>
+          {compact ? (
+            <>
+              <span className="student-course-code">{(subject.code || subject.name || "SQ").slice(0, 2).toUpperCase()}</span>
+              <span className="student-course-copy">
+                <small>SUBJECT</small>
+                <strong>{subject.name}</strong>
+                <span>{subject.domain || "Technical interview preparation"}</span>
+              </span>
+              <span className="student-course-status">
+                {subject.latest_syllabus ? `Syllabus ${subject.latest_syllabus.status}` : "No syllabus yet"}
+              </span>
+              <span className="student-course-arrow" aria-hidden="true">↗</span>
+            </>
+          ) : (
+            <>
+              <div className="large-subject-icon">{(subject.code || subject.name || "SQ").slice(0, 2)}</div>
+              <strong>{subject.name}</strong>
+              <p>{subject.domain || "Technical interview preparation"}</p>
+              <span>{subject.latest_syllabus ? `Syllabus ${subject.latest_syllabus.status}` : "No syllabus yet"}</span>
+            </>
+          )}
         </button>
       ))}
       {subjects.length === 0 && (
@@ -1002,63 +900,103 @@ function SubjectCatalog({ compact = false }) {
 
 function Dashboard() {
   const navigate = useNavigate();
+  const [activity, setActivity] = useState({ status: "loading", summary: null, totalXp: null, errorMessage: "" });
+
+  useEffect(() => {
+    let active = true;
+    Promise.allSettled([analyticsAPI.student(), authAPI.me()]).then(([analyticsResult, accountResult]) => {
+      if (!active) return;
+      setActivity({
+        status: analyticsResult.status === "fulfilled" ? "ready" : "error",
+        summary: analyticsResult.status === "fulfilled"
+          ? analyticsResult.value.data.data.summary
+          : null,
+        totalXp: accountResult.status === "fulfilled"
+          ? accountResult.value.data.data.total_xp
+          : null,
+        errorMessage: analyticsResult.status === "rejected"
+          ? analyticsResult.reason.response?.data?.message || analyticsResult.reason.message || "Saved learning activity is temporarily unavailable."
+          : "",
+      });
+    });
+    return () => { active = false; };
+  }, []);
 
   return (
-
-    <>
-
-      <div className="page-title">
-
-        <div>
-
-          <span className="eyebrow">
-            YOUR PREPARATION, IN FOCUS
-          </span>
-
-          <h1>
-            Your preparation starts here.
-          </h1>
-
-          <p>
-            Your learning activity appears here after real learning data is recorded.
-          </p>
-
+    <div className="student-dashboard-page">
+      <section className="student-welcome-panel">
+        <div className="student-welcome-copy">
+          <span className="student-kicker">YOUR LEARNING SPACE</span>
+          <h1>Build skills that move you forward.</h1>
+          <p>Choose a subject, add your syllabus, and turn your preparation into steady progress.</p>
+          <button type="button" className="student-hero-button" onClick={() => navigate("/student/subjects")}>
+            Explore learning paths <span aria-hidden="true">→</span>
+          </button>
         </div>
+        <div className="student-welcome-art" aria-hidden="true">
+          <div className="student-welcome-orbit student-welcome-orbit-one" />
+          <div className="student-welcome-orbit student-welcome-orbit-two" />
+          <span className="student-welcome-monogram">SQ</span>
+          <span className="student-welcome-caption">LEARN · PRACTICE · GROW</span>
+        </div>
+      </section>
 
+      <section className="student-dashboard-section" aria-labelledby="student-subjects-title">
+        <div className="student-section-heading">
+          <div>
+            <span className="student-kicker">START WITH A SUBJECT</span>
+            <h2 id="student-subjects-title">Choose your next focus</h2>
+            <p>Your syllabus gives each subject a learning path.</p>
+          </div>
+          <button type="button" className="student-text-link" onClick={() => navigate("/student/subjects")}>
+            Browse all subjects <span aria-hidden="true">↗</span>
+          </button>
+        </div>
+        <SubjectCatalog compact />
+      </section>
 
-        <button
-          className="outline-btn"
-          onClick={() =>
-            navigate("/student/subjects")
-          }
-        >
-          ⌁ View learning path
-        </button>
-
-      </div>
-
-
-      <PageHeader
-        eyebrow="STARTING SUBJECTS"
-        title="Choose a subject."
-        description="Choose one of the four core subjects to add your syllabus."
-      />
-
-      <SubjectCatalog compact />
-
-      <EmptyState
-        title="No learning activity yet"
-        description="Progress and analytics stay empty until real activity is recorded."
-        actionLabel="Open My Syllabus"
-        onAction={() => navigate("/student/syllabus")}
-      />
-
-    </>
-
+      {activity.status === "loading" ? (
+        <div className="student-loading" role="status">Loading your saved learning activity...</div>
+      ) : activity.status === "error" ? (
+        <p className="auth-error" role="alert">{activity.errorMessage}</p>
+      ) : (
+        <section className="student-activity-section" aria-labelledby="student-activity-title">
+          <div className="student-activity-heading">
+            <div>
+              <span className="student-kicker">YOUR ACTIVITY</span>
+              <h2 id="student-activity-title">Learning snapshot</h2>
+            </div>
+            <button className="student-text-link" type="button" onClick={() => navigate("/student/analytics")}>
+              Open analytics <span aria-hidden="true">↗</span>
+            </button>
+          </div>
+          <div className="student-kpi-grid">
+            <StudentKpi icon="clipboard" label="Quiz attempts" value={activity.summary?.quiz_attempts ?? 0} note="Saved quiz records" />
+            <StudentKpi icon="check" label="Passed quizzes" value={activity.summary?.passed_quiz_attempts ?? 0} note="Successfully passed" />
+            <StudentKpi icon="clock" label="Not yet passed" value={activity.summary?.failed_quiz_attempts ?? 0} note="Completed without a pass" />
+            <StudentKpi icon="star" label="Total XP" value={activity.totalXp} note="Experience points" />
+          </div>
+          {activity.summary?.quiz_attempts === 0 && (
+            <p className="student-activity-empty">No learning activity yet. Upload a syllabus to begin.</p>
+          )}
+        </section>
+      )}
+    </div>
   );
-
 }
 
+function StudentKpi({ icon, label, value, note }) {
+  return (
+    <article className={`student-kpi student-kpi-${icon}`}>
+      <div className="student-kpi-label">
+        <span className="student-kpi-icon"><ActivityIcon name={icon} /></span>
+        <span>{label}</span>
+      </div>
+      <strong>{value ?? "—"}</strong>
+      <small>{note}</small>
+    </article>
+  );
+}
 
 /* =========================================================
    SUBJECT LIST
@@ -1088,21 +1026,37 @@ function SubjectUnits() {
   const [subject, setSubject] = useState(null);
   const [units, setUnits] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [subjectError, setSubjectError] = useState("");
+  const [unitsError, setUnitsError] = useState("");
 
   useEffect(() => {
     let active = true;
-    Promise.all([subjectsAPI.get(subjectId), subjectsAPI.getUnits(subjectId)])
-      .then(([subjectResponse, unitsResponse]) => {
+    setLoading(true);
+    setSubject(null);
+    setUnits([]);
+    setSubjectError("");
+    setUnitsError("");
+    Promise.allSettled([subjectsAPI.get(subjectId), subjectsAPI.getUnits(subjectId)])
+      .then(([subjectResult, unitsResult]) => {
         if (!active) return;
-        setSubject(subjectResponse.data.data);
-        setUnits(unitsResponse.data.data);
-      })
-      .catch((requestError) => {
-        if (active) {
-          setError(
+        if (subjectResult.status === "fulfilled") {
+          setSubject(subjectResult.value.data.data);
+        } else {
+          const requestError = subjectResult.reason;
+          setSubjectError(
             requestError.response?.data?.message ||
+              requestError.message ||
               "Unable to load this subject."
+          );
+        }
+        if (unitsResult.status === "fulfilled") {
+          setUnits(unitsResult.value.data.data);
+        } else {
+          const requestError = unitsResult.reason;
+          setUnitsError(
+            requestError.response?.data?.message ||
+              requestError.message ||
+              "Unable to load this subject's saved units."
           );
         }
       })
@@ -1123,17 +1077,16 @@ function SubjectUnits() {
     <>
       <PageHeader
         eyebrow={`${subject?.code || "SUBJECT"} · SUBJECT`}
-        title={subject?.name || "Subject not found"}
+        title={subject?.name || "Subject unavailable"}
         description="Only this student's saved syllabus and extracted structure appear here."
       />
-      {error ? (
-        <p className="auth-error" role="alert">{error}</p>
-      ) : subject?.latest_syllabus ? (
+      {subjectError && <p className="auth-error" role="alert">{subjectError}</p>}
+      {subject?.latest_syllabus ? (
         <section className="subject-syllabus-panel">
           <span className="eyebrow">LATEST SYLLABUS</span>
           <h2>{subject.latest_syllabus.file_name}</h2>
-          <p>File status: {subject.latest_syllabus.status}</p>
-          <p>Analysis status: {subject.latest_syllabus.analysis_status}</p>
+          <p>{subject.latest_syllabus.status === "processed" ? "Syllabus text is ready." : subject.latest_syllabus.status === "processing" ? "Syllabus text is being extracted." : "Syllabus text needs attention."}</p>
+          <p>{subject.latest_syllabus.analysis_status === "completed" ? "Your units are ready to explore." : subject.latest_syllabus.analysis_status === "running" ? "Syllabus analysis is in progress." : "Analyze this syllabus from My Syllabus to create your learning map."}</p>
           {(subject.latest_syllabus.error_message || subject.latest_syllabus.analysis_error) && (
             <p className="auth-error">{subject.latest_syllabus.error_message || subject.latest_syllabus.analysis_error}</p>
           )}
@@ -1144,7 +1097,9 @@ function SubjectUnits() {
           >
             View My Syllabus
           </button>
-          {units.length === 0 ? (
+          {unitsError ? (
+            <p className="auth-error" role="alert">{unitsError}</p>
+          ) : units.length === 0 ? (
             <EmptyState
               title="No units available yet"
               description="Use the explicit Analyze with Gemini action in My Syllabus after configuring the API key. No units are invented."
@@ -1157,7 +1112,7 @@ function SubjectUnits() {
                 <div>
                   <span className="quest-map-kicker">CAMPAIGN MAP · {subject.code}</span>
                   <h2>Your unit questline</h2>
-                  <p>Choose a ready stage. Clear either quiz to open the next unit.</p>
+                  <p>Complete both sets and score at least 36/50 to open the next unit.</p>
                 </div>
                 <div className="quest-map-count" aria-label={`${units.length} units`}>
                   <strong>{String(units.length).padStart(2, "0")}</strong>
@@ -1165,19 +1120,35 @@ function SubjectUnits() {
                 </div>
               </div>
 
-              <div className="real-unit-list quest-stage-list">
+              <div className="real-unit-list quest-stage-list quest-terrain-map">
                 {units.map((unit) => {
-                  const stageState = unit.unit_complete
+                  const locked = unit.unit_status
+                    ? unit.unit_status === "locked"
+                    : !unit.levels.some((level) => ["unlocked", "in_progress", "passed", "completed"].includes(level.status));
+                  const allBanksReady = unit.topics.length > 0 && unit.topics.every((topic) => topic.bank_status === "ready");
+                  const hasPausedBank = unit.topics.some((topic) => topic.bank_status === "paused");
+                  const hasFailedBank = unit.topics.some((topic) => topic.bank_status === "failed");
+                  const hasActivePreparation = unit.topics.some((topic) => ["queued", "generating"].includes(topic.bank_status));
+                  const stageState = unit.unit_complete || unit.unit_status === "passed"
                     ? "complete"
-                    : unit.levels.some((level) => level.status === "unlocked")
-                      ? "ready"
-                      : "locked";
+                    : unit.unit_status === "failed"
+                      ? "failed"
+                      : unit.unit_status === "in_progress"
+                        ? "in_progress"
+                        : locked ? "locked" : "ready";
+                  const preparationLabel = unit.unit_complete
+                    ? "PASSED"
+                    : stageState === "in_progress" ? "IN PROGRESS"
+                      : stageState === "failed" ? "FAILED · RETAKE AVAILABLE"
+                    : locked ? "LOCKED" : hasPausedBank ? "PREPARATION PAUSED"
+                      : hasFailedBank ? "NEEDS ATTENTION" : allBanksReady ? "READY TO PLAY"
+                        : hasActivePreparation ? "PREPARING" : "PENDING";
 
                   return (
                     <article className={`real-unit quest-stage ${stageState}`} key={unit.id}>
                       <div className="quest-stage-heading">
                         <span className="quest-stage-marker" aria-hidden="true">
-                          {stageState === "complete" ? "✓" : stageState === "ready" ? "✦" : "⌑"}
+                          {stageState === "complete" ? "✓" : stageState === "failed" ? "!" : stageState === "in_progress" ? "●" : stageState === "ready" ? "✦" : "⌑"}
                         </span>
                         <div className="quest-stage-title">
                           <span className="quest-stage-kicker">STAGE {String(unit.unit_no).padStart(2, "0")}</span>
@@ -1185,7 +1156,7 @@ function SubjectUnits() {
                           <p>{unit.topics.length} subtopics · {unit.has_coding ? "Coding MCQs" : "Theory MCQs"}</p>
                         </div>
                         <span className={`quest-stage-badge ${stageState}`}>
-                          {stageState === "complete" ? "CLEARED" : stageState === "ready" ? "READY TO PLAY" : "LOCKED"}
+                          {preparationLabel}
                         </span>
                       </div>
 
@@ -1194,39 +1165,20 @@ function SubjectUnits() {
                           <li key={topic.id}>
                             <span className="quest-topic-name">{topic.name}</span>
                             <small>
-                              {topic.bank_status} · {topic.generated_count}/{topic.target_count}
+                              {topic.bank_status === "ready" ? "Ready" : topic.bank_status === "queued" ? "Queued" : topic.bank_status === "pending" ? "Pending" : topic.bank_status === "generating" ? "Preparing questions" : topic.bank_status === "paused" ? "Preparation paused" : topic.bank_status === "failed" ? "Needs attention" : "Status unavailable"}
                               {topic.needs_revision && <span className="needs-revision-label">Needs Revision</span>}
                             </small>
                           </li>
                         ))}
                       </ul>
 
-                      <div className="real-level-list quest-quiz-list">
-                        {unit.levels.map((level) => (
-                          <button
-                            className={`quest-quiz-node ${level.status}`}
-                            type="button"
-                            key={level.id}
-                            disabled={level.status === "locked"}
-                            onClick={() => navigate(`/student/level/${level.id}`)}
-                          >
-                            <span className="quest-quiz-glyph" aria-hidden="true">
-                              {level.status === "passed" ? "★" : level.status === "locked" ? "⌑" : "▶"}
-                            </span>
-                            <span className="quest-quiz-copy">
-                              <strong>{level.quiz_label || level.title}</strong>
-                              <small>{level.status === "passed" ? "CLEARED" : level.status === "locked" ? "LOCKED" : "READY"} · {level.available_questions} unseen MCQs</small>
-                            </span>
-                            <span className="quest-quiz-action">
-                              {level.status === "passed" ? "REPLAY" : level.status === "locked" ? "LOCKED" : "PLAY QUEST →"}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
+                      <button className="outline-btn quest-view-unit" type="button" onClick={() => navigate(`/student/unit/${unit.id}`)}>
+                        View Unit <span aria-hidden="true">→</span>
+                      </button>
 
                       {!unit.unit_complete && (
                         <p className="syllabus-processing-note quest-rule">
-                          Earn 70% in Quiz A or Quiz B to clear this stage and unlock the next.
+                          Complete both 25-question sets and score at least 36/50 to clear this stage and unlock the next.
                         </p>
                       )}
                     </article>
@@ -1301,37 +1253,40 @@ function LevelSetup() {
   return (
     <>
       <PageHeader
-        eyebrow={`UNIT ${level.unit_no} · ${level.quiz_label || "MCQ QUIZ"}`}
-        title={level.quiz_label || level.title}
-        description="This quiz contains 25 MCQs. Passing either quiz in the unit with at least 70% unlocks the next unit."
+        eyebrow={`UNIT ${level.unit_no} · ${level.set_label || `Set ${level.level_no}`}`}
+        title={level.set_label || `Set ${level.level_no}`}
+        description="Each set has 25 MCQs. Complete both sets; at least 36 correct answers out of 50 pass the unit assessment."
       />
       {error && <p className="auth-error" role="alert">{error}</p>}
       <div className="ai-info">
         <div>
-          <strong>Mixed difficulty plan · 25 questions</strong>
-          <p>8 Easy · 11 Moderate · 6 Hard. If a planned difficulty has no unseen saved MCQ, the quiz uses the nearest available difficulty and reports the shortage.</p>
+          <strong>{level.level_no === 1 ? "Set 1 · Easy questions" : "Set 2 · Moderate and Hard questions"} · 25 questions</strong>
+          <p>{level.difficulty_mode === "mixed" ? "Mixed mode: 8 Easy · 11 Moderate · 6 Hard target." : level.level_no === 1 ? "Progressive mode: all questions are Easy." : "Progressive mode: 15 Moderate and 10 Hard questions."} If a subtopic lacks an unseen question at its planned difficulty, the closest available difficulty is used.</p>
           <p>{level.available_questions} unseen saved MCQs are available. Gameplay uses stored questions only.</p>
+          <p>Hints cost 10 XP each; up to 5 hints are available in each set. Timers: Easy 2 minutes, Moderate 3 minutes, Hard 5 minutes.</p>
+          <p><strong>{level.xp_balance ?? 0} XP available.</strong> +10 XP per correct answer; a hint costs 10 XP.</p>
+          {level.practice_focus?.length > 0 && <p><strong>Practice focus:</strong> {level.practice_focus.map((topic) => `${topic.name} (${topic.accuracy_pct}%)`).join(", ")}</p>}
         </div>
       </div>
       {level.status === "locked" && (
-        <EmptyState title="Quiz locked" description="Pass either quiz in the previous unit with at least 70% to unlock this unit." />
+        <EmptyState title="Set locked" description={level.level_no === 2 ? "Complete all 25 questions in Set 1 to open Set 2. Set 1 does not need an individual pass." : "Complete the previous unit assessment with at least 36/50 to unlock this unit."} />
       )}
-      {level.available_questions < 25 && (
+      {level.available_questions < level.required_question_count && level.status !== "in_progress" && (
         <EmptyState
           eyebrow="QUESTION BANK NOT READY"
           title="Not enough unseen questions yet"
-          description={`Need 25 unseen saved MCQs to start this quiz; ${level.available_questions} are currently available. No run was created.`}
+          description={`Need ${level.required_question_count} unseen saved MCQs for this set; ${level.available_questions} are currently available. No run was created.`}
         />
       )}
       <div className="setup-footer">
-        <span>25 questions · mixed difficulty</span>
+        <span>25 questions · 10 XP per hint · 5 hints maximum</span>
         <button
           className="main-btn"
           type="button"
-          disabled={starting || level.status === "locked" || level.available_questions < 25}
+          disabled={starting || ["locked", "passed", "completed"].includes(level.status) || (level.status !== "in_progress" && level.available_questions < level.required_question_count)}
           onClick={startRun}
         >
-          {starting ? "Starting..." : `Start ${level.quiz_label || "quiz"}`}
+          {starting ? "Opening..." : level.status === "in_progress" ? `Resume ${level.set_label}` : `Start ${level.set_label}`}
         </button>
       </div>
     </>
@@ -1407,9 +1362,11 @@ function DifficultyOption({
 
 function RunResults() {
   const { runId } = useParams();
+  const navigate = useNavigate();
   const [run, setRun] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [startingNext, setStartingNext] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -1435,21 +1392,65 @@ function RunResults() {
     return <EmptyState title="Results unavailable" description={error || "No saved run was found for this account."} />;
   }
 
+  const result = run.result || {};
+  const assessment = result.assessment || run.assessment;
+  const sets = assessment?.sets || [];
+  const setLabel = result.set_label || run.set_label || "Set";
+
+  async function startSetTwo() {
+    if (!result.next_set_level_id || startingNext) return;
+    setStartingNext(true);
+    setError("");
+    try {
+      const response = await levelsAPI.start(result.next_set_level_id, {});
+      navigate(`/student/quiz/${result.next_set_level_id}?runId=${response.data.data.run_id}`);
+    } catch (requestError) {
+      setError(requestError.response?.data?.message || "Set 2 could not be started.");
+      setStartingNext(false);
+    }
+  }
+
   return (
     <>
       <PageHeader
-        eyebrow="RUN RESULTS"
-        title="Run status"
-        description="Only values saved for this run are shown."
+        eyebrow="UNIT ASSESSMENT RESULTS"
+        title={assessment?.status === "passed" ? "Assessment passed" : assessment?.status === "failed" ? "Assessment not passed yet" : `${setLabel} complete`}
+        description="Set scores and the combined assessment result are saved separately."
       />
+      {error && <p className="auth-error" role="alert">{error}</p>}
       <section className="subject-syllabus-panel">
-        <p>Status: {run.status}</p>
-        <p>{run.quiz_label || "Quiz"}</p>
-        <p>Answered: {run.answered_count} / {run.question_count}</p>
-        <p>Correct answers: {run.correct_count}</p>
-        <p>Score: {Number(run.score_pct || 0).toFixed(1)}%</p>
-        {run.status === "passed" ? <p>XP earned: {run.xp_earned}</p> : <p>Pass mark: 70% — try again with fresh questions.</p>}
-        {run.result?.unit_complete && <p>Unit quiz requirement complete. The next unit is unlocked.</p>}
+        {!assessment ? (
+          <>
+            <p>{run.quiz_label || "Legacy quiz"} · {run.status}</p>
+            <p>Score: {Number(run.score_pct || 0).toFixed(1)}% · {run.correct_count}/{run.question_count} correct</p>
+            <p>XP earned: {run.xp_earned || 0}</p>
+          </>
+        ) : (
+          <>
+            <h2>Set results</h2>
+            <div className="assessment-set-results">
+              {sets.map((set) => <article key={set.set_number}>
+                <strong>{set.label}</strong>
+                <span>{set.status === "not_started" ? "Not started" : `${set.correct_count || 0}/${set.question_count || 25} correct`}</span>
+                <small>{set.status === "not_started" ? "25 questions" : `${Number(set.score_pct || 0).toFixed(1)}% · ${set.answered_count}/${set.question_count} answered`}</small>
+              </article>)}
+            </div>
+            <p className="assessment-combined-score">Combined: {assessment.correct_count}/{assessment.question_count} correct · {Number(assessment.score_pct || 0).toFixed(1)}%</p>
+            <p>Pass requirement: both sets must be completed, with at least {assessment.pass_required_correct} of {assessment.question_count} correct answers. A score of {assessment.pass_required_correct - 1} fails.</p>
+            <p>Assessment status: {assessment.status.replaceAll("_", " ")}</p>
+            <p>XP earned: {assessment.xp_earned || 0} · XP spent on hints: {assessment.hint_xp_spent || 0} · XP remaining: {assessment.xp_balance ?? 0}</p>
+            <p>Tab switches in this set: {run.tab_switch_count ?? 0}</p>
+            {assessment.status === "in_progress" && result.set_number === 1 && result.next_set_level_id && (
+              <button className="main-btn" type="button" disabled={startingNext} onClick={startSetTwo}>
+                {startingNext ? "Opening Set 2..." : "Start Set 2"}
+              </button>
+            )}
+            {assessment.status === "passed" && <p>Combined score is at least {assessment.pass_required_correct}/{assessment.question_count}. The next unit is unlocked.</p>}
+            {assessment.status === "failed" && <p>Combined score is below {assessment.pass_required_correct}/{assessment.question_count}. The next unit stays locked. Your failed assessment and question history are saved. A new assessment needs 50 eligible unseen questions.</p>}
+          </>
+        )}
+        {result.unit_id && <button className="outline-btn" type="button" onClick={() => navigate(`/student/unit/${result.unit_id}`)}>Return to unit</button>}
+        {result.subject_id && <button className="main-btn" type="button" onClick={() => navigate(`/student/subject/${result.subject_id}`)}>Return to learning map</button>}
       </section>
     </>
   );
@@ -1513,246 +1514,6 @@ function AnalyticsStat({
 /* =========================================================
    TEACHER DASHBOARD
 ========================================================= */
-
-function TeacherDashboard() {
-  const navigate = useNavigate();
-  const [analytics, setAnalytics] = useState(null);
-  const [analyticsError, setAnalyticsError] = useState("");
-  const [analyticsLoading, setAnalyticsLoading] = useState(true);
-
-  useEffect(() => {
-    let active = true;
-    analyticsAPI.teacher()
-      .then((response) => {
-        if (active) setAnalytics(response.data.data);
-      })
-      .catch((requestError) => {
-        if (active) setAnalyticsError(requestError.response?.data?.message || "Unable to load teacher analytics.");
-      })
-      .finally(() => {
-        if (active) setAnalyticsLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  function handleLogout() {
-    localStorage.removeItem("skillquest_token");
-    localStorage.removeItem("skillquest_role");
-    navigate("/login", { replace: true });
-  }
-
-  const summary = analytics?.summary || {};
-  const students = analytics?.students || [];
-  const performance = analytics?.performance || [];
-  const revisionRows = analytics?.needs_revision || [];
-  const riskModel = analytics?.ml?.revision_risk;
-  const clusterModel = analytics?.ml?.performance_clusters;
-  const pct = (value) => value == null ? "—" : `${Number(value).toFixed(1)}%`;
-  const difficultyText = (row) => ["easy", "moderate", "hard"].map((difficulty) => {
-    const item = row.difficulty_breakdown[difficulty];
-    const label = difficulty[0].toUpperCase() + difficulty.slice(1);
-    return `${label}: ${item.correct_answers} correct, ${item.incorrect_answers} wrong, ${item.timeouts} timeout (${pct(item.accuracy_pct)})`;
-  }).join(" · ");
-
-
-  return (
-
-    <div className="teacher-page">
-
-      <header className="teacher-top">
-
-        <Logo />
-
-
-        <div>
-
-          <span>
-            Teacher workspace
-          </span>
-
-          <strong>
-            Placement preparation
-          </strong>
-
-        </div>
-
-        <button
-          className="logout-button"
-          type="button"
-          onClick={handleLogout}
-        >
-          Sign out
-        </button>
-
-      </header>
-
-
-      <main className="teacher-content">
-
-        <PageHeader
-          eyebrow="TEACHER DASHBOARD"
-          title="Class learning overview."
-          description="Performance summaries come from saved student attempts and quiz runs."
-        />
-
-        {analyticsError && <p className="auth-error" role="alert">{analyticsError}</p>}
-
-
-        <div className="teacher-stats">
-
-          <AnalyticsStat
-            label="STUDENTS"
-            value={analyticsLoading ? "…" : summary.student_count || 0}
-            note="Student accounts"
-          />
-
-          <AnalyticsStat
-            label="CLASS ACCURACY"
-            value={pct(summary.accuracy_pct)}
-            note={`${summary.correct_answers || 0} correct of ${summary.question_attempts || 0} evaluated MCQs`}
-          />
-
-          <AnalyticsStat
-            label="QUIZ ATTEMPTS"
-            value={summary.quiz_attempts || 0}
-            note={`${summary.passed_quiz_attempts || 0} passed · ${summary.failed_quiz_attempts || 0} failed`}
-          />
-
-          <AnalyticsStat
-            label="FLAGGED AREAS"
-            value={summary.needs_revision_count || 0}
-            note="Student subtopics needing revision"
-          />
-
-        </div>
-
-
-        <section className="white-card teacher-ml-summary">
-          <div className="card-heading">
-            <span>ML ESTIMATES</span>
-            <p>Predictions are separate from actual attempt counts and the rule-based Needs Revision status. Clusters describe observed patterns; they are not diagnoses.</p>
-          </div>
-          <div className="teacher-ml-status-grid">
-            <div>
-              <strong>Revision-risk Logistic Regression</strong>
-              {riskModel?.status === "ready" ? (
-                <>
-                  <p>{riskModel.message}</p>
-                  <small>Grouped holdout evaluation: {riskModel.evaluation.test_groups} groups / {riskModel.evaluation.test_samples} snapshots · accuracy {pct(Number(riskModel.evaluation.accuracy) * 100)} · precision {pct(Number(riskModel.evaluation.precision) * 100)} · recall {pct(Number(riskModel.evaluation.recall) * 100)} · F1 {pct(Number(riskModel.evaluation.f1) * 100)} · ROC AUC {riskModel.evaluation.roc_auc == null ? "—" : Number(riskModel.evaluation.roc_auc).toFixed(3)} · Brier {Number(riskModel.evaluation.brier_score).toFixed(3)}</small>
-                </>
-              ) : <p>{riskModel?.message || "Waiting for analytics data."}</p>}
-            </div>
-            <div>
-              <strong>K-Means performance patterns</strong>
-              <p>{clusterModel?.message || "Waiting for analytics data."}</p>
-              {clusterModel?.status === "ready" && <small>{clusterModel.cluster_count} clusters across {clusterModel.eligible_group_count} eligible student-subtopic histories · silhouette {Number(clusterModel.silhouette).toFixed(3)}</small>}
-            </div>
-          </div>
-        </section>
-
-
-        <section className="white-card teacher-table">
-          <div className="card-heading">
-            <span>STUDENT PERFORMANCE</span>
-            <p>Quiz outcomes, score averages and Needs Revision counts</p>
-          </div>
-          <div className="teacher-table-scroll">
-            <table>
-              <thead>
-                <tr><th>Student</th><th>Question accuracy</th><th>Quiz attempts</th><th>Average score</th><th>Passed / failed</th><th>Needs Revision</th></tr>
-              </thead>
-              <tbody>
-                {analyticsLoading ? <tr><td colSpan="6">Loading student performance...</td></tr> : students.length === 0 ? (
-                  <tr><td colSpan="6">No student accounts are available.</td></tr>
-                ) : students.map((student) => (
-                  <tr key={student.student_id}>
-                    <td>{student.student_name}</td>
-                    <td>{pct(student.accuracy_pct)}</td>
-                    <td>{student.quiz_attempts}</td>
-                    <td>{pct(student.average_quiz_score_pct)}</td>
-                    <td>{student.passed_quiz_attempts} / {student.failed_quiz_attempts}</td>
-                    <td>{student.needs_revision_count}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <section className="white-card teacher-table">
-          <div className="card-heading">
-            <span>SUBJECT, UNIT AND SUBTOPIC PERFORMANCE</span>
-            <p>Tab-switch counts are observations only, never evidence of cheating.</p>
-          </div>
-          <div className="teacher-table-scroll">
-            <table>
-              <thead>
-                <tr><th>Student</th><th>Subject</th><th>Unit</th><th>Subtopic</th><th>Correct / wrong / timeouts</th><th>Easy / Moderate / Hard outcomes</th><th>Quiz scores and outcomes</th><th>Hints</th><th>Tab switches</th><th>Revision risk (ML)</th><th>Performance pattern (ML)</th></tr>
-              </thead>
-              <tbody>
-                {analyticsLoading ? <tr><td colSpan="11">Loading subtopic performance...</td></tr> : performance.length === 0 ? (
-                  <tr><td colSpan="11">No evaluated question attempts are available.</td></tr>
-                ) : performance.map((row) => (
-                  <tr key={`${row.student_id}-${row.subject_id}-${row.unit_id}-${row.topic_bank_id}`}>
-                    <td>{row.student_name}</td>
-                    <td>{row.subject}</td>
-                    <td>{row.unit_no}. {row.unit}</td>
-                    <td>{row.subtopic}{row.needs_revision && <span className="needs-revision-label">Needs Revision</span>}</td>
-                    <td>{row.correct_answers} / {row.incorrect_answers} / {row.timeouts}<small>Accuracy {pct(row.accuracy_pct)}</small></td>
-                    <td><small>{difficultyText(row)}</small></td>
-                    <td>{row.quiz_runs.length === 0 ? "No quiz run" : row.quiz_runs.map((run) => (
-                      <small key={run.run_id}>{run.quiz_label}: {run.status} - {pct(run.score_pct)}</small>
-                    ))}</td>
-                    <td>{row.hint_usage_count}</td>
-                    <td>{row.tab_switch_count}<small>Observation only</small></td>
-                    <td>{row.revision_risk_prediction?.status === "available" ? (
-                      <><strong>{row.revision_risk_prediction.category} · {pct(Number(row.revision_risk_prediction.probability) * 100)}</strong><small>Logistic Regression estimate</small></>
-                    ) : <small>{row.revision_risk_prediction?.message || "Insufficient data"}</small>}</td>
-                    <td>{row.performance_cluster?.status === "available" ? (
-                      <><strong>Pattern {row.performance_cluster.cluster_id}: {row.performance_cluster.label}</strong><small>{row.performance_cluster.explanation}</small></>
-                    ) : <small>{row.performance_cluster?.explanation || "Insufficient data"}</small>}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <section className="white-card teacher-table">
-          <div className="card-heading">
-            <span>NEEDS REVISION</span>
-            <p>Subtopics with five or more distinct incorrect questions</p>
-          </div>
-          <table>
-            <thead>
-              <tr><th>Student</th><th>Subtopic</th><th>Distinct wrong questions</th><th>Status</th></tr>
-            </thead>
-            <tbody>
-              {analyticsLoading ? (
-                <tr><td colSpan="4">Loading revision flags…</td></tr>
-              ) : revisionRows.length === 0 ? (
-                <tr><td colSpan="4">No subtopics currently meet the threshold.</td></tr>
-              ) : revisionRows.map((row) => (
-                <tr key={`${row.student_id}-${row.topic_bank_id}`}>
-                  <td>{row.student_name}</td>
-                  <td>{row.subtopic}</td>
-                  <td>{row.incorrect_distinct_questions}</td>
-                  <td>{row.status}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
-
-      </main>
-
-    </div>
-
-  );
-
-}
 
 
 export default App;

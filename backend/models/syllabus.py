@@ -44,6 +44,7 @@ class Syllabus(db.Model):
         server_default="pending",
     )
     analysis_error = db.Column(db.Text, nullable=True)
+    analysis_started_at = db.Column(db.DateTime, nullable=True)
     subject_type = db.Column(
         db.Enum("coding", "theory", name="syllabus_subject_type"),
         nullable=True,

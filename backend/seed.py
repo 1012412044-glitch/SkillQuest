@@ -10,6 +10,10 @@ from app import create_app, db
 from models import User
 
 
+# Quiz slot plans and retry pools are runtime assessment data. The teacher
+# provisioning seed intentionally does not fabricate student assessment rows.
+
+
 def _normalize_email(email):
     if not isinstance(email, str):
         raise ValueError("Enter a valid email address.")

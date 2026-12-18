@@ -1,9 +1,9 @@
 import axios from "axios";
 
 const api = axios.create({
-  baseURL:
-    import.meta.env.VITE_API_URL ||
-    "http://127.0.0.1:5000/api",
+  // Prefer a configured API URL in split deployments. A same-origin default
+  // works behind a production reverse proxy and through Vite's dev proxy.
+  baseURL: import.meta.env.VITE_API_URL || "/api",
 
   timeout: 180000
 });
@@ -39,6 +39,9 @@ export const authAPI = {
   register: (data) =>
     api.post("/auth/register", data),
 
+  resetPassword: (data) =>
+    api.post("/auth/reset-password", data),
+
   me: () =>
     api.get("/auth/me")
 };
@@ -57,7 +60,10 @@ export const subjectsAPI = {
     api.get(`/subjects/${subjectId}`),
 
   getUnits: (subjectId) =>
-    api.get(`/subjects/${subjectId}/units`)
+    api.get(`/subjects/${subjectId}/units`),
+
+  getUnit: (unitId) =>
+    api.get(`/subjects/units/${unitId}`)
 };
 
 
@@ -89,7 +95,7 @@ export const syllabusAPI = {
     api.post(`/syllabi/${syllabusId}/extract`),
 
   analyze: (syllabusId) =>
-    api.post(`/syllabi/${syllabusId}/analyze`),
+    api.post(`/syllabi/${syllabusId}/analyze`, null, { timeout: 240000 }),
 
   delete: (syllabusId) =>
     api.delete(`/syllabi/${syllabusId}`)
@@ -105,7 +111,10 @@ export const topicBanksAPI = {
     api.get(`/topic-banks/${topicBankId}`),
 
   generate: (topicBankId) =>
-    api.post(`/topic-banks/${topicBankId}/generate`)
+    api.post(`/topic-banks/${topicBankId}/generate`),
+
+  prepareUnit: (unitId, options = {}) =>
+    api.post(`/topic-banks/units/${unitId}/prepare`, options)
 };
 
 
@@ -139,7 +148,9 @@ export const runsAPI = {
   next: (runId) => api.get(`/runs/${runId}/next`),
   abandon: (runId) => api.post(`/runs/${runId}/abandon`),
   hint: (attemptId) => api.get(`/attempts/${attemptId}/hint`),
-  recordTabSwitch: (attemptId) => api.post(`/attempts/${attemptId}/events`, { event: "tab_switch" }),
+  recordTabSwitch: (attemptId, eventData) => api.post(`/attempts/${attemptId}/events`, { event: "tab_switch", ...eventData }),
+  chooseDifficultyMode: (runId, choice) => api.post(`/runs/${runId}/difficulty-mode`, { choice }),
+  chooseTopicDifficulty: (runId, topicId, choice) => api.post(`/runs/${runId}/topic-difficulty`, { topic_id: topicId, choice }),
   submit: (attemptId, answer) => api.post(`/attempts/${attemptId}/submit`, { answer }),
   timeout: (attemptId) => api.post(`/attempts/${attemptId}/timeout`)
 };
@@ -177,14 +188,23 @@ export const questionsAPI = {
 
 export const analyticsAPI = {
 
-  student: () =>
-    api.get("/analytics/student/summary"),
+  student: (subjectId) =>
+    api.get("/analytics/student/summary", {
+      params: subjectId ? { subject_id: subjectId } : undefined,
+    }),
 
-  teacher: () =>
-    api.get("/analytics/teacher/overview"),
+  teacherSubjects: () =>
+    api.get("/analytics/teacher/subjects"),
 
-  teacherNeedsRevision: () =>
-    api.get("/analytics/teacher/needs-revision")
+  teacher: (subjectId) =>
+    api.get("/analytics/teacher/overview", {
+      params: { subject_id: subjectId },
+    }),
+
+  teacherNeedsRevision: (subjectId) =>
+    api.get("/analytics/teacher/needs-revision", {
+      params: { subject_id: subjectId },
+    })
 };
 
 

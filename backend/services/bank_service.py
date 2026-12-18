@@ -1,15 +1,17 @@
 import hashlib
 import re
 import unicodedata
+from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 
 from flask import current_app
-from sqlalchemy import func
+from sqlalchemy import func, text, update
 
 from extensions import db
 from models import GenerationJob, Question, TopicBank
 from services.llm_service import (
     GeminiBudgetExceeded,
+    GeminiConcurrencyLimit,
     GeminiNotConfigured,
     GeminiRateLimited,
     GeminiResponseError,
@@ -28,6 +30,16 @@ class NearDuplicateQuestion(ValueError):
 QUESTION_TARGET = 80
 DIFFICULTY_TARGETS = {1: 26, 2: 35, 3: 19}
 NEAR_DUPLICATE_THRESHOLD = 0.90
+
+
+def generation_job_lease_seconds():
+    timeout = max(1, int(current_app.config.get("LLM_REQUEST_TIMEOUT_MS", 90000)) // 1000)
+    retries = max(0, int(current_app.config.get("LLM_MAX_RETRIES", 1)))
+    gap = max(0, int(current_app.config.get("LLM_MIN_SECONDS_BETWEEN_CALLS", 6)))
+    backoff = max(0, float(current_app.config.get("LLM_RETRY_BASE_DELAY_SECONDS", 2)))
+    slot_wait = max(0, float(current_app.config.get("LLM_CONCURRENCY_WAIT_SECONDS", 120)))
+    worst_case = (timeout + gap + backoff * (2 ** retries) + slot_wait) * (retries + 1) + 30
+    return max(int(current_app.config.get("GENERATION_JOB_LEASE_SECONDS", 300)), int(worst_case))
 
 
 def _slug(value):
@@ -222,29 +234,94 @@ def _count_mcqs(bank_id):
     return Question.query.filter_by(topic_bank_id=bank_id, q_type="mcq").count()
 
 
+def topic_bank_display_status(bank):
+    """Report fresh work as preparing and expired work as paused/retryable."""
+    rows = (
+        db.session.query(TopicBank.status, GenerationJob.status, GenerationJob.started_at)
+        .outerjoin(GenerationJob, GenerationJob.topic_bank_id == TopicBank.id)
+        .filter(TopicBank.id == bank.id)
+        .all()
+    )
+    bank_status = rows[0][0]
+    job_statuses = {job_status for _bank_status, job_status, _started_at in rows if job_status}
+    stale_before = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
+        seconds=generation_job_lease_seconds()
+    )
+    running_jobs = [
+        started_at for _bank_status, job_status, started_at in rows
+        if job_status == "running"
+    ]
+    if any(started_at is not None and started_at >= stale_before for started_at in running_jobs):
+        return "generating"
+    if running_jobs:
+        return "paused"
+    if bank_status == "paused" or "paused" in job_statuses:
+        return "paused"
+    if bank_status == "failed" or "failed" in job_statuses:
+        return "failed"
+    if bank_status in {"ready", "generating"}:
+        return bank_status
+    return "pending"
+
+
 def _pause_job(bank, job, reason, detail):
     job.status = "paused"
+    job.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
     _append_job_log(job, f"Paused ({reason}): {detail}")
     bank.status = "paused"
     bank.last_error = detail
     db.session.commit()
 
 
-def process_generation_jobs(app, topic_bank_id):
+def process_generation_jobs(app, topic_bank_id, user_id=None):
+    """Serialize a topic bank across backend processes before resuming its jobs."""
+    with app.app_context():
+        if db.engine.dialect.name != "mysql":
+            return _process_generation_jobs_with_bank_lock(app, topic_bank_id, user_id)
+
+        lock_name = f"skillquest_bank_{topic_bank_id}"
+        lock_connection = db.engine.connect()
+        acquired = False
+        try:
+            acquired = lock_connection.execute(
+                text("SELECT GET_LOCK(:lock_name, 0)"), {"lock_name": lock_name}
+            ).scalar() == 1
+            if not acquired:
+                return "generating"
+            return _process_generation_jobs_with_bank_lock(app, topic_bank_id, user_id)
+        finally:
+            if acquired:
+                try:
+                    lock_connection.execute(
+                        text("SELECT RELEASE_LOCK(:lock_name)"),
+                        {"lock_name": lock_name},
+                    ).scalar()
+                    lock_connection.commit()
+                except Exception:
+                    lock_connection.rollback()
+            lock_connection.close()
+
+
+def _process_generation_jobs_with_bank_lock(app, topic_bank_id, user_id=None):
     """Resume a bank's durable jobs, preserving each committed batch."""
     with app.app_context():
         bank = db.session.get(TopicBank, topic_bank_id)
         if bank is None:
-            return
+            return "missing"
         if bank.status == "ready" and _count_mcqs(bank.id) >= bank.target_count:
-            return
+            return "ready"
 
-        bank.status = "generating"
-        bank.last_error = None
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        lease_seconds = generation_job_lease_seconds()
+        stale_before = now - timedelta(seconds=lease_seconds)
         for interrupted_job in GenerationJob.query.filter_by(
             topic_bank_id=bank.id, status="running"
         ).all():
-            interrupted_job.status = "queued"
+            if interrupted_job.started_at is None or interrupted_job.started_at < stale_before:
+                interrupted_job.status = "queued"
+                interrupted_job.started_at = None
+        bank.status = "generating"
+        bank.last_error = None
         db.session.commit()
 
         while True:
@@ -257,23 +334,42 @@ def process_generation_jobs(app, topic_bank_id):
             already_saved = _count_mcqs(bank.id)
             remaining_target = max(0, bank.target_count - already_saved)
             if remaining_target == 0:
-                job.status = "done"
-                job.saved_count = 0
-                job.finished_at = func.current_timestamp()
+                db.session.execute(
+                    update(GenerationJob)
+                    .where(GenerationJob.id == job.id, GenerationJob.status == "queued")
+                    .values(status="done", saved_count=0, finished_at=now)
+                )
                 db.session.commit()
                 continue
 
-            job.status = "running"
             requested_count = min(job.requested_count, remaining_target, 20)
+            claim_result = db.session.execute(
+                update(GenerationJob)
+                .where(GenerationJob.id == job.id, GenerationJob.status == "queued")
+                .values(
+                    status="running",
+                    started_at=datetime.now(timezone.utc).replace(tzinfo=None),
+                    finished_at=None,
+                    requested_count=requested_count,
+                )
+            )
             db.session.commit()
+            if claim_result.rowcount != 1:
+                continue
+            job = db.session.get(GenerationJob, job.id)
             try:
-                result = generate_question_chunk(
+                generation_args = (
                     bank.category or "Technical interviews",
                     bank.name,
                     "mcq",
                     job.difficulty,
                     requested_count,
                     bank.language,
+                )
+                result = generate_question_chunk(
+                    *generation_args,
+                    user_id=user_id,
+                    generation_job_id=job.id,
                 )
                 questions = result.get("questions") if isinstance(result, dict) else None
                 if not isinstance(questions, list):
@@ -310,7 +406,7 @@ def process_generation_jobs(app, topic_bank_id):
                     _append_job_log(job, f"Rejected {near_duplicates} near-duplicate question(s).")
                 job.saved_count = saved
                 job.status = "done"
-                job.finished_at = func.current_timestamp()
+                job.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
                 bank.generated_count = _count_mcqs(bank.id)
                 if saved < requested_count and not job.is_top_up:
                     next_chunk = (db.session.query(func.max(GenerationJob.chunk_no))
@@ -328,39 +424,46 @@ def process_generation_jobs(app, topic_bank_id):
                             is_top_up=True,
                         ))
                 db.session.commit()
-            except (GeminiBudgetExceeded, GeminiRateLimited) as error:
+            except (GeminiBudgetExceeded, GeminiRateLimited, GeminiConcurrencyLimit) as error:
                 db.session.rollback()
                 bank = db.session.get(TopicBank, topic_bank_id)
                 job = db.session.get(GenerationJob, job.id)
-                reason = "daily_budget" if isinstance(error, GeminiBudgetExceeded) else "provider_rate_limit"
+                reason = (
+                    "daily_budget" if isinstance(error, GeminiBudgetExceeded)
+                    else "provider_rate_limit" if isinstance(error, GeminiRateLimited)
+                    else "concurrency_limit"
+                )
                 _pause_job(bank, job, reason, str(error))
-                return
+                return "paused"
             except GeminiNotConfigured:
                 db.session.rollback()
                 bank = db.session.get(TopicBank, topic_bank_id)
                 job = db.session.get(GenerationJob, job.id)
                 job.status = "failed"
+                job.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
                 _append_job_log(job, "Generation failed: Gemini is not configured.")
                 bank.status = "failed"
                 bank.last_error = "Gemini is not configured."
                 db.session.commit()
-                return
+                return "failed"
             except GeminiResponseError as error:
                 db.session.rollback()
                 bank = db.session.get(TopicBank, topic_bank_id)
                 job = db.session.get(GenerationJob, job.id)
                 _pause_job(bank, job, "provider_error", str(error))
-                return
+                return "paused"
             except Exception as error:
                 db.session.rollback()
                 bank = db.session.get(TopicBank, topic_bank_id)
                 job = db.session.get(GenerationJob, job.id)
                 job.status = "failed"
+                job.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
                 job.retry_count += 1
                 _append_job_log(job, f"Generation failed: {type(error).__name__}.")
                 bank.status = "failed"
                 bank.last_error = "Question generation failed; see generation job status."
                 db.session.commit()
+                return "failed"
 
         bank = db.session.get(TopicBank, topic_bank_id)
         remaining = GenerationJob.query.filter(
@@ -375,3 +478,4 @@ def process_generation_jobs(app, topic_bank_id):
             bank.status = "failed"
             bank.last_error = "Question bank is incomplete; retry generation to request only missing questions."
         db.session.commit()
+        return bank.status

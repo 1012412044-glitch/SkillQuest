@@ -27,7 +27,7 @@ def make_attempt(student_id, topic_bank_id, index, outcome, *, difficulty=None, 
 
 def training_histories():
     rows = []
-    # Positive histories reach the five-distinct-wrong-question rule.
+    # Positive histories reach the shared low-accuracy revision rule.
     for student_id in range(1, 9):
         outcomes = ["wrong"] * 5 + ["correct"] * 7
         rows.extend(

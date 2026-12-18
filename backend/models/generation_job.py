@@ -32,6 +32,7 @@ class GenerationJob(db.Model):
     retry_count = db.Column(db.Integer, nullable=False, default=0, server_default="0")
     error = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, server_default=func.current_timestamp())
+    started_at = db.Column(db.DateTime, nullable=True)
     finished_at = db.Column(db.DateTime, nullable=True)
 
     topic_bank = relationship("TopicBank", back_populates="generation_jobs")

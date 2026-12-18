@@ -1,5 +1,6 @@
 import bcrypt
-from flask import Blueprint, jsonify, request
+import ipaddress
+from flask import Blueprint, current_app, jsonify, request
 from flask_jwt_extended import create_access_token, get_jwt_identity, jwt_required
 from sqlalchemy.exc import IntegrityError
 
@@ -35,8 +36,8 @@ def register():
     password = payload.get("password", "")
     requested_role = payload.get("role", "student")
 
-    if requested_role != "student":
-        return _response(None, "Teacher accounts must be provisioned by an administrator.", 403, False)
+    if not isinstance(requested_role, str) or requested_role not in {"student", "teacher"}:
+        return _response(None, "Choose a valid account type.", 400, False)
 
     if not name or len(name) > 100:
         return _response(None, "Enter a name of 1 to 100 characters.", 400, False)
@@ -44,11 +45,14 @@ def register():
         return _response(None, "Enter a valid email address.", 400, False)
     if not isinstance(password, str) or not 8 <= len(password.encode("utf-8")) <= 72:
         return _response(None, "Password must be between 8 and 72 bytes.", 400, False)
+    confirm_password = payload.get("confirm_password")
+    if not isinstance(confirm_password, str) or password != confirm_password:
+        return _response(None, "The passwords do not match.", 400, False)
     if User.query.filter_by(email=email).first():
         return _response(None, "An account with this email already exists.", 409, False)
 
     password_hash = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
-    user = User(name=name, email=email, password_hash=password_hash, role="student")
+    user = User(name=name, email=email, password_hash=password_hash, role=requested_role)
     db.session.add(user)
 
     try:
@@ -58,6 +62,49 @@ def register():
         return _response(None, "An account with this email already exists.", 409, False)
 
     return _response(_session_data(user), "Account created successfully.", 201)
+
+
+@auth_bp.post("/reset-password")
+def reset_password():
+    """Development-only recovery guarded by an out-of-band administrator key.
+
+    A public email-only password reset is unsafe. Production installations need
+    a verified, expiring email token or an authenticated administrator flow.
+    """
+    if not current_app.debug:
+        return _response(
+            None,
+            "Password reset is available only while the API is running in development mode.",
+            503,
+            False,
+        )
+    try:
+        remote_address = ipaddress.ip_address(request.remote_addr or "")
+    except ValueError:
+        remote_address = None
+    if remote_address is None or not remote_address.is_loopback:
+        return _response(None, "Password recovery is available only from this computer during development.", 403, False)
+
+    payload = request.get_json(silent=True) or {}
+    if not isinstance(payload, dict):
+        return _response(None, "A JSON object is required.", 400, False)
+    raw_email = payload.get("email", "")
+    email = raw_email.strip().lower() if isinstance(raw_email, str) else ""
+    password = payload.get("new_password", "")
+    confirm_password = payload.get("confirm_new_password", "")
+    if not email or len(email) > 150 or "@" not in email:
+        return _response(None, "Enter the registered email address.", 400, False)
+    if not isinstance(password, str) or not 8 <= len(password.encode("utf-8")) <= 72:
+        return _response(None, "Password must be between 8 and 72 bytes.", 400, False)
+    if not isinstance(confirm_password, str) or password != confirm_password:
+        return _response(None, "The passwords do not match.", 400, False)
+
+    user = User.query.filter_by(email=email).first()
+    if user is None:
+        return _response(None, "No account was found for that email address.", 404, False)
+    user.password_hash = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    db.session.commit()
+    return _response({"role": user.role}, "Password updated successfully.")
 
 
 @auth_bp.post("/login")
